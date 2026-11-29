@@ -1,0 +1,188 @@
+const assert = require("node:assert/strict");
+const { readFileSync } = require("node:fs");
+const { join } = require("node:path");
+const { test } = require("node:test");
+const { runInNewContext } = require("node:vm");
+
+const source = readFileSync(join(__dirname, "main.js"), "utf8");
+const callback = { state: "matching-fixture", code: "synthetic-code", hostname: "api.pcloud.com", locationid: "1" };
+
+function setup(replies = []) {
+  const requests = [];
+  const module = { exports: {} };
+  let now = 0;
+  class Plugin {
+    registerObsidianProtocolHandler(action, handler) {
+      assert.equal(action, "pcloud-clearsync-auth");
+      this.callback = handler;
+    }
+    addCommand() {}
+  }
+  const challengeFor = runInNewContext(source + "\nchallengeFor;", {
+    module,
+    require: name => {
+      assert.equal(name, "obsidian");
+      return { Plugin, Modal: class {}, Notice: class {} };
+    },
+    window: { setTimeout() {}, clearTimeout() {} },
+    Date: { now: () => now },
+    crypto,
+    TextEncoder,
+    btoa,
+    AbortController,
+    URLSearchParams,
+    fetch: async (url, options) => {
+      requests.push({ url, options });
+      assert.ok(replies.length, "Unexpected network request");
+      const reply = replies.shift();
+      if (reply instanceof Error) throw reply;
+      return { ok: true, status: 200, json: async () => reply };
+    },
+  });
+  const plugin = new module.exports();
+  plugin.onload();
+
+  return {
+    plugin,
+    requests,
+    challengeFor,
+    advance: milliseconds => { now += milliseconds; },
+    start(mode = "correct", clientSecret = "") {
+      assert.equal(plugin.begin({
+        mode, clientSecret, state: callback.state, verifier: "a".repeat(64), clientId: "synthetic-key",
+      }), true);
+    },
+  };
+}
+
+test("generates the RFC 7636 S256 challenge from the verifier", async () => {
+  const { challengeFor } = setup();
+  assert.equal(
+    await challengeFor("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"),
+    "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+  );
+});
+
+test("rejects unsolicited, mismatched, expired, cancelled and cross-vault callbacks", async () => {
+  const first = setup();
+  const other = setup();
+  await first.plugin.callback(callback);
+  assert.match(first.plugin.status, /no active test/);
+
+  first.start();
+  await other.plugin.callback(callback);
+  assert.match(other.plugin.status, /no active test/);
+  await first.plugin.callback({ ...callback, state: "unrelated" });
+  assert.match(first.plugin.status, /state mismatch/);
+  await first.plugin.callback({ ...callback, state: undefined });
+  assert.match(first.plugin.status, /state missing/);
+
+  first.advance(5 * 60 * 1000);
+  await first.plugin.callback(callback);
+  assert.match(first.plugin.status, /expired/);
+  first.start();
+  first.plugin.cancel("Test cancelled.");
+  await first.plugin.callback(callback);
+  assert.match(first.plugin.status, /no active test/);
+  assert.equal(first.requests.length + other.requests.length, 0);
+});
+
+test("rejects unexpected or inconsistent hosts and consumes matching callbacks once", async () => {
+  const invalid = [
+    { hostname: "api.pcloud.com.example.invalid" },
+    { hostname: "https://api.pcloud.com" },
+    { hostname: "API.PCLOUD.COM" },
+    { hostname: "api.pcloud.com:443" },
+    { locationid: "2" },
+  ];
+  const { plugin, start, requests } = setup();
+  for (const change of invalid) {
+    start();
+    await plugin.callback({ ...callback, ...change });
+    assert.match(plugin.status, /unsupported or inconsistent/);
+    await plugin.callback(callback);
+    assert.match(plugin.status, /no active test/);
+  }
+  assert.equal(requests.length, 0);
+});
+
+test("sends correct, wrong or omitted verifier independently and confines credentials to POST bodies", async () => {
+  for (const mode of ["correct", "wrong", "omitted", "baseline"]) {
+    const { plugin, start, requests } = setup([{ result: 0, access_token: "synthetic-token" }, { result: 0 }]);
+    start(mode, mode === "baseline" ? "synthetic-secret" : "");
+    await plugin.callback(callback);
+
+    assert.match(plugin.status, /US .*userinfo succeeded/);
+    assert.deepEqual(requests.map(request => request.url), [
+      "https://api.pcloud.com/oauth2_token", "https://api.pcloud.com/userinfo",
+    ]);
+    for (const { options } of requests) {
+      assert.equal(options.method, "POST");
+      assert.equal(options.redirect, "error");
+      assert.equal(options.credentials, "omit");
+    }
+    const token = requests[0].options.body;
+    assert.equal(token.get("code"), callback.code);
+    assert.equal(token.get("client_secret"), mode === "baseline" ? "synthetic-secret" : null);
+    if (mode === "correct") assert.equal(token.get("code_verifier"), "a".repeat(64));
+    else if (mode === "wrong") {
+      assert.match(token.get("code_verifier"), /^[0-9a-f]{64}$/);
+      assert.notEqual(token.get("code_verifier"), "a".repeat(64));
+    } else assert.equal(token.get("code_verifier"), null);
+    assert.equal(requests[1].options.body.get("access_token"), "synthetic-token");
+
+    await plugin.callback(callback);
+    assert.match(plugin.status, /no active test/);
+    assert.equal(requests.length, 2);
+  }
+});
+
+test("checks an implicit token only on its regional host and ignores synthetic marker probes", async () => {
+  const { plugin, start, requests } = setup([{ result: 0 }]);
+  start("token");
+  await plugin.callback({ query_probe: "1", fragment_probe: "1" });
+  assert.match(plugin.status, /query present, fragment present/);
+  assert.equal(requests.length, 0);
+
+  await plugin.callback({
+    state: callback.state, access_token: "synthetic-token", token_type: "bearer", hostname: "eapi.pcloud.com", locationid: "2",
+  });
+  assert.match(plugin.status, /EU .*userinfo succeeded/);
+  assert.deepEqual(requests.map(request => request.url), ["https://eapi.pcloud.com/userinfo"]);
+});
+
+test("records denial, distinguishes exchange success from API failure and redacts response details", async () => {
+  const { plugin, start, requests } = setup([
+    { result: 0, access_token: "synthetic-token" },
+    { result: 2094, error: "synthetic-private-value" },
+    new Error("synthetic-network-details"),
+  ]);
+  start();
+  await plugin.callback({ state: callback.state, error: "access_denied" });
+  assert.match(plugin.status, /denied access/);
+  assert.equal(requests.length, 0);
+
+  start();
+  await plugin.callback(callback);
+  assert.match(plugin.status, /Token exchange succeeded.*pCloud result 2094/);
+  assert.doesNotMatch(plugin.status, /synthetic/);
+
+  start();
+  await plugin.callback(callback);
+  assert.match(plugin.status, /Token exchange.*Transport failed/);
+  assert.doesNotMatch(plugin.status, /synthetic/);
+});
+
+test("reads only the synthetic SecretStorage entry and reports missing support", () => {
+  const { plugin } = setup();
+  plugin.app = {};
+  plugin.checkKeychain();
+  assert.match(plugin.status, /unavailable/);
+
+  plugin.app.secretStorage = { getSecret: key => {
+    assert.equal(key, "clearsync-oauth-poc-check");
+    return "clearsync-test-only";
+  } };
+  plugin.checkKeychain();
+  assert.match(plugin.status, /Read the expected test value/);
+});
