@@ -1,0 +1,9 @@
+{
+  "id": "pcloud-clearsync-oauth-poc",
+  "name": "ClearSync OAuth PoC",
+  "version": "0.1.0",
+  "minAppVersion": "1.11.5",
+  "description": "Tests pCloud OAuth callbacks and read-only authentication in a test vault.",
+  "author": "ClearSync for pCloud contributors",
+  "isDesktopOnly": false
+}

@@ -61,7 +61,7 @@ The implicit flow was an early candidate. Choose the authentication flow after t
 - Verify where SecretStorage is available and what protection it provides before choosing how to store tokens. Avoid a silent fallback to plaintext storage.
 - Treat the selected folder as the scope of sync operations. Verify and document the OAuth token's actual permissions and how to revoke it.
 
-[Issue #1](https://github.com/s-titanium-74/obsidian-pcloud-clearsync/issues/1) tracks the test plan and acceptance criteria.
+[Issue #1](https://github.com/s-titanium-74/obsidian-pcloud-clearsync/issues/1) tracks the acceptance criteria. The [OAuth proof of concept](poc/oauth/README.md) documents the findings and the remaining device tests.
 
 ### Sync roots and paths
 
@@ -116,7 +116,7 @@ Automatic sync should use the same change detection and backup logic as manual s
 
 ## Next steps
 
-1. Build the smallest OAuth proof of concept for Issue #1 and test it on Windows and Android.
+1. Run the OAuth proof of concept for Issue #1 on Windows and Android.
 2. Use the results to choose an authentication flow and decide how to store tokens.
 3. Verify selection of an existing folder by ID and read-only file listing.
 4. Write tests for sync planning, backups, and conflict handling, then implement manual sync in stages.
