@@ -2,121 +2,123 @@
 
 Transparent, recoverable sync between Obsidian and pCloud.
 
-同期内容が見え、変更を元に戻せることを目指す、Obsidian向けpCloud同期プラグイン。
+## Project status
 
-## 現在の状態
+ClearSync is in the design and feasibility testing stage. This README describes planned behavior. The plugin's operation and safeguards still need to be validated before it can be used with a production vault.
 
-構想・技術検証段階です。このREADMEは実装済み機能の一覧ではなく、開発方針と検討中の仕様を記録したものです。動作・安全性はまだ検証されていません。本番Vaultでの利用を想定した段階ではありません。
+- Display name — ClearSync for pCloud
+- Repository — `obsidian-pcloud-clearsync`
+- Proposed plugin ID — `pcloud-clearsync`
+- Current work — [Validate pCloud OAuth and callback behavior on Windows and Android (#1)](https://github.com/s-titanium-74/obsidian-pcloud-clearsync/issues/1)
 
-- 表示名：ClearSync for pCloud
-- リポジトリ：`obsidian-pcloud-clearsync`
-- Plugin ID案：`pcloud-clearsync`
-- 直近の課題：[OAuthの認証方式とWindows／Androidのコールバック検証 #1](https://github.com/s-titanium-74/obsidian-pcloud-clearsync/issues/1)
+## Goals
 
-## コンセプト
+### See what will sync
 
-### 見える同期
+Generate a sync plan that shows which files would be uploaded, downloaded, flagged as conflicts, or deleted, along with the reason for each decision. Record what changed and why.
 
-実行前に同期計画を作り、アップロード・ダウンロード・競合・削除の対象と判断理由を確認できるようにします。何を変更したか、なぜその判断になったかを追える設計を目指します。
+### Recover previous versions
 
-### 復元できる変更
+Back up files before overwriting or deleting them so that users can recover earlier versions. Pause when a sync would make a large number of changes or when the available information is insufficient to proceed safely.
 
-上書き・削除による取り返しのつかない損失を避けるため、変更前の退避と復元を設計の中心に置きます。大量変更や判断できない状態では、強行せず停止する方針です。退避方法や保持期間は未確定です。
+### Use existing pCloud folders
 
-### 既存のフォルダ構成を尊重する
+Use the native pCloud API and let users select an existing folder at any depth as the sync root. Files can stay in their existing folder structure.
 
-pCloud専用のネイティブAPI連携とし、既存の任意階層にあるフォルダを同期ルートとして選べることを目指します。専用の固定フォルダへの移動を前提にしません。
+### Explain what the plugin can access
 
-### 信頼範囲を説明できる
+Document the authentication flow, required permissions, network destinations, token handling, and known limitations so users can assess the risks themselves.
 
-認証方式、必要な権限、通信先、トークンの扱い、既知の制約を公開します。「完全に安全」と保証するのではなく、利用者がリスクを判断できるプロジェクトを目指します。
+## Initial release
 
-## 初期版の要件・方針
+These requirements describe planned features.
 
-以下は現時点の要件・方針であり、未実装です。
-
-| 項目 | 方針 |
+| Area | Plan |
 | --- | --- |
-| 対応環境 | WindowsとAndroidのObsidianを必須対象とする |
-| 接続方式 | WebDAVではなくpCloudネイティブAPIを利用する |
-| 同期先 | 既存の任意階層のフォルダを選択できるようにする |
-| 同期対象 | Markdownと添付ファイルを対象とする |
-| 起動方法 | まずは手動同期を実装する |
-| 同期方向 | 双方向同期を基本案とする |
-| 両側変更時 | 更新日時が新しい側を採用する方針。採用されない側の退避も合わせて検討する |
-| データ形式 | 通常のMarkdown・添付ファイルとして扱う方針 |
-| 公開 | 公開リポジトリで開発する。Obsidian公式コミュニティ一覧への登録は当面保留する |
+| Platforms | Support Obsidian on both Windows and Android |
+| Connection | Use the native pCloud API |
+| Sync root | Allow selection of an existing folder at any depth |
+| Files | Sync Markdown notes and attachments |
+| Trigger | Start with manual sync and add automatic sync later |
+| Direction | Use bidirectional sync as the initial design |
+| Conflicts | Keep the version with the newer modification time. If the times cannot be compared or are equal, prefer pCloud by default and allow the user to prefer the device running the sync |
+| File format | Keep standard Markdown and attachment formats |
+| Distribution | Develop in a public repository and defer submission to Obsidian's official community plugin directory |
 
-## 検討中の仕様
+## Design details
 
-### 認証と秘密情報
+### Authentication and secrets
 
-当初はToken／Implicit方式を候補としていましたが、公開利用を考慮し、方式は技術検証後に決定します。
+The implicit flow was an early candidate. Choose the authentication flow after testing it with public distribution in mind.
 
-- 認可コード＋PKCE（S256）が実際に利用できるか検証する。パラメーターが受理されるだけでなく、不正なverifierが拒否されることも確認する。
-- `client_secret` を配布プラグインへ秘密として埋め込む設計は採用しない。
-- `obsidian://` への直接コールバックを優先して検証する。Windows／Androidの動作をそれぞれ確認する。
-- 直接コールバックが成立しない場合に限り、中継ページの必要性と信頼範囲を検討する。採用する場合は外部スクリプト・解析・不要な通信を排除する。
-- `state` の生成・照合、有効期限、一回限りの消費を行い、認証を開始していないコールバックは拒否する。
-- APIホストを許可リストで制限し、コールバック入力から任意の送信先を指定できないようにする。
-- トークンは通常の設定JSON、ログ、診断出力、同期対象へ含めない。
-- SecretStorageの対応環境と実際の保護範囲を確認したうえで保存方法を決める。利用できない場合に平文保存へ黙って切り替えない。
-- 選択フォルダは同期処理の対象範囲であり、OAuthトークンの権限範囲がそのフォルダに限定されるとは扱わない。実際の権限・失効方法を確認して明記する。
+- Test authorization code flow with PKCE (S256). Verify that token exchange succeeds with a valid verifier and fails with an invalid verifier.
+- Keep the `client_secret` out of distributed plugin files.
+- Test a direct `obsidian://` callback first on both Windows and Android.
+- Evaluate a relay page only if a direct callback is unavailable. If a relay is needed, document which components it requires users to trust and exclude external scripts, analytics, and unnecessary network requests.
+- Generate and validate `state`. Give it an expiration time, consume it once, and reject callbacks without a matching authentication attempt.
+- Restrict API requests to allowed hosts so callback input cannot set an arbitrary destination.
+- Keep tokens out of regular settings JSON, logs, diagnostics, and synced files.
+- Verify where SecretStorage is available and what protection it provides before choosing how to store tokens. Avoid a silent fallback to plaintext storage.
+- Treat the selected folder as the scope of sync operations. Verify and document the OAuth token's actual permissions and how to revoke it.
 
-詳細と完了条件は [Issue #1](https://github.com/s-titanium-74/obsidian-pcloud-clearsync/issues/1) で管理します。
+[Issue #1](https://github.com/s-titanium-74/obsidian-pcloud-clearsync/issues/1) tracks the test plan and acceptance criteria.
 
-### 同期ルートとパス
+### Sync roots and paths
 
-- 任意階層のフォルダを選択し、同期ルートは名前だけでなくフォルダIDで保持する案。
-- 同期先の選択・変更時は内容を確認し、以前の同期履歴を誤って流用しない。
-- 同期先が見つからない、アクセスできない、一覧取得に失敗した場合は、空フォルダや削除と解釈せず停止する。
-- リモートのパスを検証し、`../` などによるVault外への書き込みを防ぐ。
+- Allow folder selection at any depth and consider storing the root by folder ID.
+- Check the contents when a sync root is selected or changed, and keep the previous root's sync history tied to that root.
+- Stop if the sync root is missing or inaccessible, or if listing its contents fails. Only a successful listing can establish that a folder is empty.
+- Validate remote paths to prevent writes outside the vault through paths such as `../`.
 
-### 変更検出と競合
+### Change detection and conflicts
 
-- 前回成功時の両側の状態を記録し、片側変更・両側変更・削除候補を区別する案。
-- 変更検出は更新日時だけに依存せず、サイズ・内容ハッシュなどの利用可能性とコストを検証する。
-- 両側変更時は新しい側を採用する方針だが、時刻が同じ、取得不能、異常値の場合は自動上書きしない案。
-- 採用されない側の退避先・保持期間・復元操作は未確定。
-- リネーム・移動をどう検出するか、削除＋新規作成として扱うかは未確定。
+- Record the state of both sides after successful syncs to distinguish changes on one side, changes on both sides, and possible deletions.
+- Evaluate file sizes and content hashes as additional change signals, including their availability and cost.
+- If both sides changed, keep the version with the newer modification time. When the times are equal, unavailable, or invalid, use the configured preference. The default is pCloud. The other option is the device running the sync.
+- Back up the version that loses an automatic conflict before overwriting it. Skip the overwrite if the backup fails.
+- In the initial release, sync renames and moves as a deletion at the old path and a creation at the new path.
 
-### 同期計画と実行の安全性
+### Sync planning and execution
 
-- 計画生成と実行を分離し、書き込みを行わないドライランを用意する案。
-- 初回同期、削除を含む同期、大量変更時の確認方法と停止条件を検討する。
-- 初回に存在しない側を削除と決めつけず、取り込み・統合方法を確認する。
-- 上書き直前に対象の変更を再確認し、計画後に変更されていた場合は再計画または停止する。
-- 通信中断・APIエラー・アプリ終了後も、再実行でデータを失わないようにする。
-- 転送途中のファイルを正常な完成品として扱わないよう、アップロード・ローカル置換の挙動を検証する。
-- 複数端末から同時実行した場合の競合制御を検討する。端末内の多重実行防止だけで解決したとは扱わない。
+- Separate plan generation from execution and consider offering a read-only dry run.
+- Start the first sync with the same Sync button. Copy files that exist on only one side to the other side. Apply the conflict rules when files at the same path have different contents.
+- Define when large changes should pause a sync and how users can confirm them.
+- Recheck the target immediately before overwriting or deleting it. Replan or stop if it changed after the plan was created.
+- Make it safe to retry after a connection interruption, an API error, or app closure.
+- Verify upload and local replacement behavior so incomplete transfers cannot appear as finished files.
+- Decide how to handle simultaneous syncs on multiple devices as well as overlapping runs on the same device.
 
-### 削除・バックアップ
+### Deletion and backups
 
-- 削除伝播の可否、既定値、確認方法は未確定。
-- 上書き・削除前の退避を初期設計に含める。退避に失敗した場合は元データを変更しない方針。
-- ローカル退避、pCloud側の退避、ゴミ箱・履歴機能のどれを使うかは検証後に決める。
-- バックアップを通常の同期対象から除外し、保持期間と容量制限を検討する。
+- If a file existed on both sides at the previous sync, propagate a deletion automatically when the file on the other side is unchanged. The rule for a deletion on one side and an edit on the other remains open.
+- Back up a file before overwriting or deleting it. If the backup fails, keep the original file in place.
+- Evaluate local backups, pCloud backups, trash, and revision history before choosing where to keep previous versions.
+- Let users open a backed-up version from sync history and restore it as a separate file.
+- Keep backups for 30 days from the date they were created by default, with a configurable retention period. Remove expired backups during the next manual sync.
+- Exclude backups from normal sync and consider a storage limit.
 
-### ログ・公開品質
+### Logging and release quality
 
-- ファイルごとの処理結果と判断理由を記録するが、ノート本文・トークン・認証URL全体は出力しない。
-- 診断出力にはパスの匿名化と利用者による確認を設ける案。
-- テレメトリーなしを基本方針とする。
-- 公開ソースとリリース成果物の対応を追えるビルド手順・CIを整備する。
-- 認証、パス検証、競合、削除保護、中断復旧を自動テストの対象にする。
+- Record what happened to each file and why. Keep note contents, tokens, and complete authentication URLs out of logs.
+- Consider redacting paths in diagnostics and letting users review the output.
+- Omit telemetry by default.
+- Document the build and set up CI so users can trace release artifacts back to the public source.
+- Cover authentication, path validation, conflicts, deletion safeguards, and recovery after interruptions with automated tests.
 
-## 初期版で広げない範囲
+## Outside the initial release
 
-- pCloud以外のクラウドサービス対応
-- 自動同期・常時バックグラウンド同期
-- Markdown本文の自動マージ
-- Obsidian設定・プラグイン設定の同期（初期版の対象に含めない案）
+- Support for other cloud providers
+- Automatic or continuous background sync
+- Automatic merging of Markdown content
+- Sync for Obsidian and plugin settings, provisionally
 
-## 次のステップ
+Automatic sync should use the same change detection and backup logic as manual sync. Its triggers and behavior while Obsidian is closed remain open.
 
-1. Issue #1のOAuth最小PoCとWindows／Android検証を進める。
-2. 結果をもとに認証方式とトークン保存方法を決める。
-3. フォルダIDによる任意階層選択と、読み取り専用のファイル一覧取得を検証する。
-4. 同期計画・退避・競合処理のテストを先に用意し、手動同期を段階的に実装する。
+## Next steps
 
-検証ではテスト用アカウント／Vaultを使い、秘密情報をIssue・ログ・Gitへ残さないものとします。
+1. Build the smallest OAuth proof of concept for Issue #1 and test it on Windows and Android.
+2. Use the results to choose an authentication flow and decide how to store tokens.
+3. Verify selection of an existing folder by ID and read-only file listing.
+4. Write tests for sync planning, backups, and conflict handling, then implement manual sync in stages.
+
+Use a test account and vault for verification. Keep secrets out of issues, logs, and Git.
