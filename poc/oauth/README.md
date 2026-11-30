@@ -5,7 +5,7 @@
 ## Findings and decision
 
 - pCloud documents a code in the redirect query and an implicit bearer token in the redirect fragment. Its documented token exchange requires `client_secret`; the authorization and exchange references omit PKCE. Effective S256 enforcement and a secretless exchange remain unverified. [Authorization](https://docs.pcloud.com/methods/oauth_2.0/authorize.html) · [Token exchange](https://docs.pcloud.com/methods/oauth_2.0/oauth2_token.html)
-- The official pCloud Android SDK documents registration of its own custom scheme. Registration of `obsidian://pcloud-clearsync-auth` and pCloud's matching rules still require a signed-in test. Obsidian's public callback API documents query parameters. Actual fragment delivery requires a device run. [pCloud Android SDK setup](https://github.com/pCloud/pcloud-sdk-java#getting-started) · [Obsidian callback API](https://github.com/obsidianmd/obsidian-api/blob/master/obsidian.d.ts)
+- The official pCloud Android SDK documents registration of its own custom scheme. The test app request was submitted. Acceptance of `obsidian://pcloud-clearsync-auth`, pCloud's matching rules, and actual OAuth callback delivery remain pending. Obsidian's public callback API documents query parameters. [pCloud Android SDK setup](https://github.com/pCloud/pcloud-sdk-java#getting-started) · [Obsidian callback API](https://github.com/obsidianmd/obsidian-api/blob/master/obsidian.d.ts)
 - Unauthenticated HTTPS transport probes reached the US and EU API hosts. On both, a form POST to `oauth2_token` without a code returned pCloud result 1128, and a form POST to `userinfo` with a synthetic invalid token returned result 2094. The latter returned `Access-Control-Allow-Origin: *` for an example Obsidian origin. These probes verify field parsing and host reachability from the test environment. Browser/WebView transport and authenticated calls remain pending on both regions.
 - Obsidian marks `SecretStorage` as available from 1.11.4. The PoC requires 1.11.5, the public release whose desktop notes document OS-backed disk encryption. The mobile notes document Keychain UI changes, and Android persistence and encryption remain to be verified. Obsidian describes the store as vault-specific and accessible to plugins in that vault. [API declarations](https://github.com/obsidianmd/obsidian-api/blob/master/obsidian.d.ts) · [Desktop 1.11.5](https://obsidian.md/changelog/2026-01-20-desktop-v1.11.5/) · [Mobile 1.11.5](https://obsidian.md/changelog/2026-01-20-mobile-v1.11.5/) · [Secret storage guide](https://docs.obsidian.md/plugins/guides/secret-storage)
 - **Hold production OAuth.** The candidate is authorization code with enforced S256 and no distributed client secret. A direct callback remains the first device test. A private-use scheme can be intercepted by another app, and the plugin cannot claim exclusive ownership of the shared `obsidian://` scheme. Implicit mode is diagnostic only because the bearer token is exposed to the browser and OS handoff, and pCloud documents that its OAuth tokens do not expire. [RFC 8252 §§7–8](https://www.rfc-editor.org/rfc/rfc8252.html#section-7) · [RFC 9700 §2.1.2](https://www.rfc-editor.org/rfc/rfc9700.html#section-2.1.2) · [pCloud OAuth overview](https://docs.pcloud.com/methods/oauth_2.0/)
@@ -22,11 +22,13 @@ Each device run should record OS version, browser and version, Obsidian version,
 | Direct code, no PKCE, with and without disposable secret | Pending | Pending |
 | Direct code + S256, three verifier cases, with disposable secret if needed | Pending | Pending |
 | Direct implicit callback, fragment and read-only API | Pending | Pending |
-| Synthetic query/fragment probe, app running and fully stopped | Pending | Pending |
+| Synthetic query/fragment probe, app running and fully stopped | Query present, fragment absent in both runs | Pending |
 | Two vaults, cancellation, denial, network interruption and retry | Pending | Pending |
 | SecretStorage presence, vault scope and restart persistence | Pending | Pending |
 | US authenticated API (`api.pcloud.com`, location 1) | Pending | Pending |
 | EU authenticated API (`eapi.pcloud.com`, location 2) | Pending | Pending |
+
+The Windows tester opened the synthetic marker link from a local HTML page in the default browser. The plugin reported `fragment absent` with Obsidian running and again after fully exiting and reopening it through the link. The marker notice in those runs indicates that the query marker reached the plugin. This makes direct implicit token delivery unlikely on the tested path. The Windows, browser, and Obsidian versions were unrecorded, and a provider-issued redirect remains untested.
 
 ## 1. Register a disposable pCloud app
 
