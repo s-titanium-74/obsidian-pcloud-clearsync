@@ -24,11 +24,13 @@ Each device run should record OS version, browser and version, Obsidian version,
 | Direct implicit callback, fragment and read-only API | Pending | Pending |
 | Synthetic query/fragment probe, app running and fully stopped | Query present, fragment absent in both runs | Pending |
 | Two vaults, cancellation, denial, network interruption and retry | Pending | Pending |
-| SecretStorage presence, vault scope and restart persistence | Pending | Pending |
+| SecretStorage presence, vault scope and restart persistence | Test value readable in the original vault before and after restart, missing in the second vault | Pending |
 | US authenticated API (`api.pcloud.com`, location 1) | Pending | Pending |
 | EU authenticated API (`eapi.pcloud.com`, location 2) | Pending | Pending |
 
 The Windows tester opened the synthetic marker link from a local HTML page in the default browser. The plugin reported `fragment absent` with Obsidian running and again after fully exiting and reopening it through the link. The marker notice in those runs indicates that the query marker reached the plugin. This makes direct implicit token delivery unlikely on the tested path. The Windows, browser, and Obsidian versions were unrecorded, and a provider-issued redirect remains untested.
+
+The Windows tester added the synthetic Keychain entry in one vault. The PoC read the expected value before and after restarting Obsidian. It reported the entry missing in the second vault, and the value was still readable in the original vault on return. This run checked persistence and vault scope. Disk encryption is documented by Obsidian and was unverified on the test device.
 
 ## 1. Register a disposable pCloud app
 
