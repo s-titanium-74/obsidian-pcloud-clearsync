@@ -9,6 +9,7 @@ const callback = { state: "matching-fixture", code: "synthetic-code", hostname: 
 
 function setup(replies = []) {
   const requests = [];
+  const opened = [];
   const module = { exports: {} };
   let now = 0;
   class Plugin {
@@ -24,7 +25,8 @@ function setup(replies = []) {
       assert.equal(name, "obsidian");
       return { Plugin, Modal: class {}, Notice: class {} };
     },
-    window: { setTimeout() {}, clearTimeout() {} },
+    window: { setTimeout() {}, clearTimeout() {}, open(url) { opened.push(new URL(url)); } },
+    URL,
     Date: { now: () => now },
     crypto,
     TextEncoder,
@@ -45,6 +47,7 @@ function setup(replies = []) {
   return {
     plugin,
     requests,
+    opened,
     challengeFor,
     advance: milliseconds => { now += milliseconds; },
     start(mode = "correct", clientSecret = "") {
@@ -185,4 +188,55 @@ test("reads only the synthetic SecretStorage entry and reports missing support",
   } };
   plugin.checkKeychain();
   assert.match(plugin.status, /Read the expected test value/);
+});
+
+test("poll_token uses a fresh ID, no secret or redirect, and only checks the winning host", async () => {
+  const failure = { result: 1234, error: "synthetic-private-value" };
+  const success = { result: 0, access_token: "synthetic-token", locationid: 2 };
+  const { plugin, requests, opened } = setup([failure, success, { result: 0 }, failure, failure]);
+  await plugin.poll("test-key");
+  assert.match(plugin.status, /EU poll_token: read-only userinfo succeeded/);
+  const url = opened[0];
+  assert.equal(url.origin + url.pathname, "https://my.pcloud.com/oauth2/authorize");
+  const id = url.searchParams.get("request_id");
+  assert.match(id, /^[a-f0-9]{40}$/);
+  assert.deepEqual(Object.fromEntries(url.searchParams), {
+    client_id: "test-key", request_id: id, response_type: "poll_token",
+  });
+  assert.deepEqual(requests.map(item => item.url), [
+    "https://api.pcloud.com/oauth2_token", "https://eapi.pcloud.com/oauth2_token", "https://eapi.pcloud.com/userinfo",
+  ]);
+  for (const { options } of requests.slice(0, 2)) {
+    assert.deepEqual(Object.fromEntries(options.body), { client_id: "test-key", request_id: id });
+    assert.equal(options.signal.aborted, true);
+  }
+  assert.equal(requests[2].options.body.get("access_token"), "synthetic-token");
+  await plugin.poll("test-key");
+  assert.notEqual(opened[1].searchParams.get("request_id"), id);
+  assert.match(plugin.status, /poll_token failed.*1234/);
+  assert.doesNotMatch(plugin.status, /synthetic/);
+});
+
+test("poll_token rejects missing tokens and mismatched regions", async () => {
+  const { plugin, requests } = setup([{ result: 0 }, { result: 0, locationid: 1, access_token: "synthetic" }]);
+  await plugin.poll("test-key");
+  assert.equal(requests.length, 2);
+  assert.match(plugin.status, /Missing access token.*Inconsistent token region/);
+});
+
+test("poll_token ignores late responses after cancellation, expiry or unload", async () => {
+  for (const action of ["cancel", "expire", "unload"]) {
+    const { plugin, advance, requests, opened } = setup([{ result: 0, access_token: "synthetic" }, { result: 1 }]);
+    const pending = plugin.poll("test-key");
+    await plugin.poll("duplicate");
+    assert.equal(opened.length, 1);
+    if (action === "cancel") plugin.cancel("Test cancelled.");
+    if (action === "expire") advance(300000);
+    if (action === "unload") plugin.onunload();
+    await pending;
+    assert.equal(requests.length, 2);
+    assert.equal(plugin.request, null);
+    if (action === "expire") assert.match(plugin.status, /expired/);
+    if (action === "cancel") assert.match(plugin.status, /cancelled/);
+  }
 });

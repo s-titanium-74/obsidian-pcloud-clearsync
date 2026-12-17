@@ -16,6 +16,7 @@ Each device run should record OS version, browser and version, Obsidian version,
 
 | Mode or check | Windows | Android |
 | --- | --- | --- |
+| Direct `poll_token` with app key only, followed by read-only `userinfo` | Pending | Pending |
 | Direct code + S256, correct verifier, blank secret | Callback delivered. US token exchange rejected with pCloud result 1073 | Pending |
 | Direct code + S256, wrong verifier, blank secret | Pending | Pending |
 | Direct code + S256, missing verifier, blank secret | Pending | Pending |
@@ -45,10 +46,24 @@ The Windows tester added the synthetic Keychain entry in one vault. The PoC read
 ## 2. Install and run the PoC
 
 1. On each device, use Obsidian 1.11.5 or later. Copy `manifest.json` and `main.js` from this directory to the test vault's `.obsidian/plugins/pcloud-clearsync-oauth-poc/` directory. Enable **ClearSync OAuth PoC** under **Settings → Community plugins**. Repeat in a second disposable vault for routing checks.
-2. Run **Start pCloud OAuth test** in the command palette. Select the mode, enter the test app key, click **Prepare link**, and click **Open pCloud in browser**. Note whether the system browser opens, whether pCloud offers consent, whether the OS prompts to open Obsidian, which vault opens, and the result from **Show latest pCloud OAuth result**. A successful run ends with `read-only userinfo succeeded`. Record token exchange and `userinfo` separately if the second call fails.
-3. Run the three S256 modes with the secret field blank. Each run needs a fresh code. In the omitted-verifier mode, the authorization request still contains the S256 challenge. For diagnosis, run the no-PKCE control both with and without the disposable secret. If the public-client result is inconclusive and the no-PKCE control with the secret succeeds, repeat the three S256 cases using that same disposable secret on each fresh attempt.
-4. Interpret the three verifier results together. Correct must exchange successfully, and wrong and missing must fail at the exchange under otherwise identical conditions. A successful wrong or missing case demonstrates a lack of enforcement for that case. If all three fail, or a negative case fails during redirect, transport or `userinfo`, record effective PKCE as unverified. A success with a secret demonstrates a confidential-client exchange only.
-5. If public-client PKCE is unavailable or unverified, use **Token / Implicit** to test direct callback delivery with the disposable account. Record fragment delivery and read-only `userinfo` separately. Repeat authenticated checks with US and EU test accounts when available, and record the unavailable region if only one account is available.
+2. Choose the polling test or callback tests below. After updating the plugin, disable and re-enable it to reload the commands.
+
+### Direct polling with an app key
+
+The [official JavaScript SDK](https://github.com/pCloud/pcloud-sdk-js/blob/master/src/oauth/index.js#L51-L85) includes a client-side flow that uses an app key and a request ID. It could avoid an operator relay, an embedded secret and fragment delivery. A live test is needed to establish feasibility for this app.
+
+1. Run **Test pCloud poll_token**, enter the test app key and click **Open pCloud in browser**. The PoC creates a fresh 160-bit random request ID, opens pCloud authorization and starts one long-running HTTPS POST per regional host. Keep the authorization URL private because it contains the request ID.
+2. Approve access with the test account and switch back to the same vault manually. Run **Show latest pCloud OAuth result**. Record the region and whether the PoC received a token and completed read-only `userinfo`. The PoC cancels the other request when a valid regional response arrives. It keeps the token in memory only.
+3. Test denial, cancellation via **Cancel pCloud OAuth test**, timeout and a fresh retry separately. A single regional failure can leave the other request pending. The local attempt expires after five minutes. Restarting Obsidian discards it.
+
+Before adopting this flow, verify provider-side expiry, single use, and whether possession of the browser URL lets another client redeem the request. Local cancellation alone gives no evidence of provider-side invalidation. Keep request IDs, authorization URLs and tokens out of reports.
+
+### Direct callback tests
+
+1. Run **Start pCloud OAuth test** in the command palette. Select the mode, enter the test app key, click **Prepare link**, and click **Open pCloud in browser**. Note whether the system browser opens, whether pCloud offers consent, whether the OS prompts to open Obsidian, which vault opens, and the result from **Show latest pCloud OAuth result**. A successful run ends with `read-only userinfo succeeded`. Record token exchange and `userinfo` separately if the second call fails.
+2. Run the three S256 modes with the secret field blank. Each run needs a fresh code. In the omitted-verifier mode, the authorization request still contains the S256 challenge. For diagnosis, run the no-PKCE control both with and without the disposable secret. If the public-client result is inconclusive and the no-PKCE control with the secret succeeds, repeat the three S256 cases using that same disposable secret on each fresh attempt.
+3. Interpret the three verifier results together. Correct must exchange successfully, and wrong and missing must fail at the exchange under otherwise identical conditions. A successful wrong or missing case demonstrates a lack of enforcement for that case. If all three fail, or a negative case fails during redirect, transport or `userinfo`, record effective PKCE as unverified. A success with a secret demonstrates a confidential-client exchange only.
+4. If public-client PKCE is unavailable or unverified, use **Token / Implicit** to test direct callback delivery with the disposable account. Record fragment delivery and read-only `userinfo` separately. Repeat authenticated checks with US and EU test accounts when available, and record the unavailable region if only one account is available.
 
 ## 3. Test device behavior and storage
 
