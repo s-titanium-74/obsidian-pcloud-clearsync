@@ -114,7 +114,7 @@ Automatic sync should use the same change detection and backup logic as manual s
 ## Next steps
 
 1. Verify direct polling with a separate pCloud account using the same app key and check Android reliability when switching apps.
-2. Check request ID expiry, reuse and exposure through browser URLs, and verify Keychain behavior on Android before release.
+2. Check request ID expiry, reuse and exposure through browser URLs, and verify Android Keychain vault isolation and encryption at rest before release.
 3. Verify selection of an existing folder by ID and read-only file listing.
 4. Write tests for sync planning, backups, and conflict handling, then implement manual sync in stages.
 
