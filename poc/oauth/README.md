@@ -4,12 +4,12 @@
 
 ## Findings and decision
 
-- **Direct polling is the leading candidate.** On December 17, 2026, the Windows tester reported a successful `poll_token` run with only the test app key. The PoC received a token directly from pCloud and completed read-only `userinfo`. The run used no operator relay, app secret or Obsidian callback. The tester did not report the responding region. Android behavior and provider-side request ID protections remain open.
+- **Use direct polling for ClearSync development.** On December 17, 2026, the Windows tester reported a successful `poll_token` run with only the test app key. The PoC received a token directly from pCloud and completed read-only `userinfo`. The run used no operator relay, app secret or Obsidian callback. The tester did not report the responding region. Android behavior and provider-side request ID protections remain open.
 - pCloud documents a code in the redirect query and an implicit bearer token in the redirect fragment. The tested US code exchange required `client_secret` even with the correct S256 verifier. With the secret supplied, the exchange succeeded with the correct verifier, an unrelated verifier, and the verifier omitted. The tested configuration therefore lacks effective S256 enforcement. [Authorization](https://docs.pcloud.com/methods/oauth_2.0/authorize.html) · [Token exchange](https://docs.pcloud.com/methods/oauth_2.0/oauth2_token.html)
 - The approved test app advertised a dedicated app folder on its consent screen. Its direct code callback reached the Windows plugin at `obsidian://pcloud-clearsync-auth`. The direct implicit callback also reached the plugin, which rejected it for missing state before making any API call. Redirect matching variants and Android delivery remain pending. [pCloud Android SDK setup](https://github.com/pCloud/pcloud-sdk-java#getting-started) · [Obsidian callback API](https://github.com/obsidianmd/obsidian-api/blob/master/obsidian.d.ts)
 - Unauthenticated HTTPS transport probes reached the US and EU API hosts. On both, a form POST to `oauth2_token` without a code returned pCloud result 1128, and a form POST to `userinfo` with a synthetic invalid token returned result 2094. The latter returned `Access-Control-Allow-Origin: *` for an example Obsidian origin. Authenticated `userinfo` subsequently succeeded from Windows on the US host. Authenticated EU and Android transport checks remain pending.
 - Obsidian marks `SecretStorage` as available from 1.11.4. The PoC requires 1.11.5, the public release whose desktop notes document OS-backed disk encryption. The mobile notes document Keychain UI changes, and Android persistence and encryption remain to be verified. Obsidian describes the store as vault-specific and accessible to plugins in that vault. [API declarations](https://github.com/obsidianmd/obsidian-api/blob/master/obsidian.d.ts) · [Desktop 1.11.5](https://obsidian.md/changelog/2026-01-20-desktop-v1.11.5/) · [Mobile 1.11.5](https://obsidian.md/changelog/2026-01-20-mobile-v1.11.5/) · [Secret storage guide](https://docs.obsidian.md/plugins/guides/secret-storage)
-- **Hold production OAuth.** The tested code flow fails the requirements for a public client without a distributed secret and with enforced S256. A private-use scheme can be intercepted by another app, and the plugin cannot claim exclusive ownership of the shared `obsidian://` scheme. Implicit mode is diagnostic only because the bearer token is exposed to the browser and OS handoff, and pCloud documents that its OAuth tokens do not expire. [RFC 8252 §§7–8](https://www.rfc-editor.org/rfc/rfc8252.html#section-7) · [RFC 9700 §2.1](https://www.rfc-editor.org/rfc/rfc9700.html#section-2.1) · [pCloud OAuth overview](https://docs.pcloud.com/methods/oauth_2.0/)
+- **Keep the callback flows diagnostic only.** The tested code flow fails the requirements for a public client without a distributed secret and with enforced S256. A private-use scheme can be intercepted by another app, and the plugin cannot claim exclusive ownership of the shared `obsidian://` scheme. Implicit mode exposes the bearer token to the browser and OS handoff. pCloud documents that its OAuth tokens do not expire. [RFC 8252 §§7–8](https://www.rfc-editor.org/rfc/rfc8252.html#section-7) · [RFC 9700 §2.1](https://www.rfc-editor.org/rfc/rfc9700.html#section-2.1) · [pCloud OAuth overview](https://docs.pcloud.com/methods/oauth_2.0/)
 
 ## Test matrix
 
@@ -18,6 +18,7 @@ Each device run should record OS version, browser and version, Obsidian version,
 | Mode or check | Windows | Android |
 | --- | --- | --- |
 | Direct `poll_token` with app key only, followed by read-only `userinfo` | Passed | Pending |
+| Direct polling with the same app key and a separate account | Pending | Pending |
 | Direct code + S256, correct verifier, blank secret | Callback delivered. US token exchange rejected with pCloud result 1073 | Pending |
 | Direct code + S256, wrong verifier, blank secret | Pending | Pending |
 | Direct code + S256, missing verifier, blank secret | Pending | Pending |
@@ -57,7 +58,7 @@ The PoC follows the client-side polling flow in the [official JavaScript SDK](ht
 2. Approve access with the test account and switch back to the same vault manually. Run **Show latest pCloud OAuth result**. Record the region and whether the PoC received a token and completed read-only `userinfo`. The PoC cancels the other request when a valid regional response arrives. It keeps the token in memory only.
 3. Test denial, cancellation via **Cancel pCloud OAuth test**, timeout and a fresh retry separately. A single regional failure can leave the other request pending. The local attempt expires after five minutes. Restarting Obsidian discards it.
 
-Before adopting this flow, verify provider-side expiry, single use, and whether possession of the browser URL lets another client redeem the request. Local cancellation alone gives no evidence of provider-side invalidation. Keep request IDs, authorization URLs and tokens out of reports.
+Before release, repeat the test with the same app key and a separate test account that does not own the app. Verify provider-side expiry, single use, and whether possession of the browser URL lets another client redeem the request. Local cancellation alone gives no evidence of provider-side invalidation. Keep request IDs, authorization URLs and tokens out of reports.
 
 ### Direct callback tests
 
@@ -88,10 +89,6 @@ The PoC reports whether each marker reached the plugin and makes no API calls. D
 | Keychain | In Obsidian's Keychain settings, create `clearsync-oauth-poc-check` with the synthetic value `clearsync-test-only`. Run **Check test Keychain entry** in vault A, restart and repeat. Check that vault B cannot see it unless separately added there, then remove the entry in settings. This tests availability, scope and persistence. Record any separately verified platform evidence about disk encryption. |
 
 The PoC keeps OAuth credentials and pending state in memory. It consumes matching callbacks before any API call, uses HTTPS form bodies, rejects HTTP redirects and accepts only exact host/region pairs. Record only sanitized stage, status and provider error codes. Keep codes, tokens, state, full OAuth URLs and test-app secrets out of the report, logs, screenshots and Git. After the run, remove the test app's access from the disposable account and disable the PoC.
-
-## If direct callback delivery fails
-
-First isolate provider registration or matching, OS URI dispatch, Obsidian parameter delivery and vault routing using the results above. If direct delivery is blocked, evaluate a controlled HTTPS handoff for **codes** before committing to a design. A candidate should use a single first-party page, no external scripts or analytics, no credential forwarding to a server, no callback URL logging, a restrictive content security policy and no referrer. Keep code exchange PKCE-bound. Review who controls the HTTPS origin and its logs, browser history and the remaining private-scheme hop. If pCloud requires a confidential client, any backend proposal would introduce a separate trust boundary for the secret and exchange and requires its own design decision.
 
 ## Local checks
 

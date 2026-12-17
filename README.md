@@ -49,17 +49,14 @@ These requirements describe planned features.
 
 ### Authentication and secrets
 
-The implicit flow was an early candidate. Choose the authentication flow after testing it with public distribution in mind.
+ClearSync will use pCloud's `poll_token` flow. The plugin will ship with a public ClearSync app key so users can connect by approving access in their browser. The plugin will retrieve the token directly from pCloud. This design requires neither an operator relay nor a distributed app secret.
 
-- Test authorization code flow with PKCE (S256). Verify that token exchange succeeds with a valid verifier and fails with an invalid verifier.
-- Keep the `client_secret` out of distributed plugin files.
-- Test a direct `obsidian://` callback first on both Windows and Android.
-- Evaluate a relay page only if a direct callback is unavailable. If a relay is needed, document which components it requires users to trust and exclude external scripts, analytics, and unnecessary network requests.
-- Generate and validate `state`. Give it an expiration time, consume it once, and reject callbacks without a matching authentication attempt.
-- Restrict API requests to allowed hosts so callback input cannot set an arbitrary destination.
-- Keep tokens out of regular settings JSON, logs, diagnostics, and synced files.
-- Verify where SecretStorage is available and what protection it provides before choosing how to store tokens. Avoid a silent fallback to plaintext storage.
-- Treat the selected folder as the scope of sync operations. Verify and document the OAuth token's actual permissions and how to revoke it.
+The Windows proof of concept obtained a token and completed a read-only account check. It keeps the token in memory. The planned plugin will use Obsidian Keychain (SecretStorage) for local persistence and stop with a clear message if secure storage is unavailable.
+
+- Generate a fresh cryptographically random request ID for each attempt. Accept a result only for the active attempt in the initiating vault and discard late responses after cancellation or expiry.
+- Open authorization at `my.pcloud.com` and restrict API calls to `api.pcloud.com` and `eapi.pcloud.com`.
+- Keep request IDs, authorization URLs and tokens out of settings JSON, logs, diagnostics and synced files.
+- Verify the grant's actual permissions and revocation process. The test app requested a dedicated app folder. Access to existing folders elsewhere still needs verification.
 
 [Issue #1](https://github.com/s-titanium-74/obsidian-pcloud-clearsync/issues/1) tracks the acceptance criteria. The [OAuth proof of concept](poc/oauth/README.md) documents the findings and the remaining device tests.
 
@@ -116,8 +113,8 @@ Automatic sync should use the same change detection and backup logic as manual s
 
 ## Next steps
 
-1. Run the OAuth proof of concept for Issue #1 on Windows and Android.
-2. Use the results to choose an authentication flow and decide how to store tokens.
+1. Verify direct polling on Android and with a separate pCloud account using the same app key.
+2. Check request ID expiry, reuse and exposure through browser URLs, and verify Keychain behavior on Android before release.
 3. Verify selection of an existing folder by ID and read-only file listing.
 4. Write tests for sync planning, backups, and conflict handling, then implement manual sync in stages.
 
