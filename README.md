@@ -51,7 +51,7 @@ These requirements describe planned features.
 
 ClearSync will use pCloud's `poll_token` flow. The plugin will ship with a public ClearSync app key so users can connect by approving access in their browser. The plugin will retrieve the token directly from pCloud. This design requires neither an operator relay nor a distributed app secret.
 
-The Windows proof of concept obtained a token and completed a read-only account check. It keeps the token in memory. The planned plugin will use Obsidian Keychain (SecretStorage) for local persistence and stop with a clear message if secure storage is unavailable.
+The proof of concept obtained a token and completed a read-only account check on both Windows and Android. The first Android attempt reported a transport error, and a later attempt succeeded. It keeps the token in memory. The planned plugin will use Obsidian Keychain (SecretStorage) for local persistence and stop with a clear message if secure storage is unavailable.
 
 - Generate a fresh cryptographically random request ID for each attempt. Accept a result only for the active attempt in the initiating vault and discard late responses after cancellation or expiry.
 - Open authorization at `my.pcloud.com` and restrict API calls to `api.pcloud.com` and `eapi.pcloud.com`.
@@ -113,7 +113,7 @@ Automatic sync should use the same change detection and backup logic as manual s
 
 ## Next steps
 
-1. Verify direct polling on Android and with a separate pCloud account using the same app key.
+1. Verify direct polling with a separate pCloud account using the same app key and check Android reliability when switching apps.
 2. Check request ID expiry, reuse and exposure through browser URLs, and verify Keychain behavior on Android before release.
 3. Verify selection of an existing folder by ID and read-only file listing.
 4. Write tests for sync planning, backups, and conflict handling, then implement manual sync in stages.
