@@ -1,6 +1,6 @@
 # pCloud OAuth feasibility test
 
-[Issue #1](https://github.com/s-titanium-74/obsidian-pcloud-clearsync/issues/1) tracks provider behavior and the Windows and Android device runs. Use a disposable pCloud account, OAuth app and Obsidian vault for each run. The PoC's only authenticated resource call is read-only `userinfo`. The OAuth grant itself may allow broader access to the test account.
+[Issue #1](https://github.com/s-titanium-74/obsidian-pcloud-clearsync/issues/1) tracks provider behavior and the Windows and Android device runs. Use a disposable pCloud account, OAuth app and Obsidian vault for each run. The PoC uses read-only `userinfo` and an optional file metadata check. The OAuth grant itself may allow broader access to the test account.
 
 ## Findings and decision
 
@@ -61,6 +61,10 @@ The PoC follows the client-side polling flow in the [official JavaScript SDK](ht
 3. Test denial, cancellation via **Cancel pCloud OAuth test**, timeout and a fresh retry separately. A single regional failure can leave the other request pending. The local attempt expires after five minutes. Restarting Obsidian discards it.
 
 Before release, repeat the test with the same app key and a separate test account that does not own the app. Verify provider-side expiry, single use, and whether possession of the browser URL lets another client redeem the request. Local cancellation alone gives no evidence of provider-side invalidation. Keep request IDs, authorization URLs and tokens out of reports.
+
+### Verify app folder access
+
+Place a test file named `sample.png` directly inside the dedicated pCloud app folder. In **Test pCloud poll_token**, enter the app key and select **Check sample.png**. After approval, the PoC checks `userinfo` and requests [file metadata](https://docs.pcloud.com/methods/file/stat.html) for `/sample.png` on the same regional host. Compare the reported size with the test file. A successful result establishes visibility within the app's API root. Access to other folders remains unverified. Record any error code separately from file absence.
 
 ### Direct callback tests
 

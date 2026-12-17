@@ -87,17 +87,21 @@ class PollModal extends Modal {
   onOpen() {
     this.setTitle("Test pCloud poll_token");
     const key = this.contentEl.createEl("input", { attr: { placeholder: "Test app key" } });
+    const start = (checkSample) => {
+      const clientId = key.value.trim();
+      if (!clientId) {
+        new Notice("Enter your pCloud test app key.");
+        return;
+      }
+      this.close();
+      this.plugin.poll(clientId, checkSample);
+    };
     new Setting(this.contentEl)
       .setDesc("Approve in your browser, then return to this vault to see the result.")
-      .addButton(button => button.setButtonText("Open pCloud in browser").onClick(() => {
-        const clientId = key.value.trim();
-        if (!clientId) {
-          new Notice("Enter your pCloud test app key.");
-          return;
-        }
-        this.close();
-        this.plugin.poll(clientId);
-      }));
+      .addButton(button => button.setButtonText("Open pCloud in browser").onClick(() => start(false)));
+    new Setting(this.contentEl)
+      .setDesc("Authorize and check file metadata at the app root.")
+      .addButton(button => button.setButtonText("Check sample.png").onClick(() => start(true)));
   }
 
   onClose() {
@@ -246,7 +250,7 @@ module.exports = class ClearSyncOAuthPoC extends Plugin {
     this.report(results.join("\n"));
   }
 
-  async poll(clientId) {
+  async poll(clientId, checkSample = false) {
     if (this.request || this.pending) {
       this.report("Wait for the current test or cancel it first.");
       return;
@@ -278,7 +282,22 @@ module.exports = class ClearSyncOAuthPoC extends Plugin {
       const region = hostname === "api.pcloud.com" ? "US" : "EU";
       stage = region + " poll_token received. Read-only userinfo";
       await post(hostname, "userinfo", { access_token: token }, request.signal);
-      if (this.request === request) this.report(region + " poll_token: read-only userinfo succeeded.");
+      if (this.request !== request || request.signal.aborted) return;
+      if (!checkSample) {
+        this.report(region + " poll_token: read-only userinfo succeeded.");
+        return;
+      }
+      stage = region + " userinfo succeeded. Checking /sample.png";
+      const { metadata } = await post(hostname, "stat", {
+        access_token: token, path: "/sample.png",
+      }, request.signal);
+      if (this.request !== request || request.signal.aborted) return;
+      if (metadata?.name !== "sample.png" || metadata.isfolder !== false ||
+          !Number.isSafeInteger(metadata.size) || metadata.size < 0) {
+        this.report(region + " /sample.png: unexpected file metadata.");
+        return;
+      }
+      this.report(region + " /sample.png found (" + metadata.size + " bytes).");
     } catch (error) {
       if (this.request !== request) return;
       if (request.signal.aborted || Date.now() >= expiresAt) {
