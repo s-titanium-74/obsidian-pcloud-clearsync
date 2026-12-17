@@ -268,3 +268,23 @@ test("poll_token ignores late responses after cancellation, expiry or unload", a
     if (action === "cancel") assert.match(plugin.status, /cancelled/);
   }
 });
+
+test("optional sample check reads only metadata from the authenticated host", async () => {
+  const { plugin, requests } = setup([
+    { result: 1 }, { result: 0, access_token: "synthetic", locationid: 2 }, { result: 0 },
+    { result: 0, metadata: { name: "sample.png", isfolder: false, size: 1910 } },
+  ]);
+  await plugin.poll("test-key", true);
+  assert.equal(plugin.status, "EU /sample.png found (1910 bytes).");
+  assert.equal(requests.length, 4);
+  assert.equal(requests[3].url, "https://eapi.pcloud.com/stat");
+  assert.deepEqual(Object.fromEntries(requests[3].options.body), { access_token: "synthetic", path: "/sample.png" });
+});
+
+test("sample check distinguishes denied access and unexpected metadata from success", async () => {
+  for (const reply of [{ result: 2003 }, { result: 0, metadata: { name: "sample.png", isfolder: true, size: 0 } }]) {
+    const { plugin } = setup([{ result: 0, access_token: "synthetic" }, { result: 1 }, { result: 0 }, reply]);
+    await plugin.poll("test-key", true);
+    assert.match(plugin.status, reply.result ? /pCloud result 2003/ : /unexpected file metadata/);
+  }
+});
