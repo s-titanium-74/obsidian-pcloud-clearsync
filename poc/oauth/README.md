@@ -17,7 +17,7 @@ Each device run should record OS version, browser and version, Obsidian version,
 
 | Mode or check | Windows | Android |
 | --- | --- | --- |
-| Direct `poll_token` with app key only, followed by read-only `userinfo` | Passed | Pending |
+| Direct `poll_token` with app key only, followed by read-only `userinfo` | Passed | Transport failure reported. Failing stage and region unconfirmed |
 | Direct polling with the same app key and a separate account | Pending | Pending |
 | Direct code + S256, correct verifier, blank secret | Callback delivered. US token exchange rejected with pCloud result 1073 | Pending |
 | Direct code + S256, wrong verifier, blank secret | Pending | Pending |
@@ -51,6 +51,8 @@ The Windows tester added the synthetic Keychain entry in one vault. The PoC read
 2. Choose the polling test or callback tests below. After updating the plugin, disable and re-enable it to reload the commands.
 
 ### Direct polling with an app key
+
+On Android the first attempt reported a transport error. Run **Check pCloud network** in the foreground to compare WebView fetch (`web`) and Obsidian requestUrl (`native`) on each host. The command sends only a grant type to the token endpoint. `OK` means the endpoint returned the expected missing-code result 1128. A web-only failure suggests a WebView-specific restriction. If both paths work, check whether the original error occurred during polling or after token receipt, and whether switching apps interrupted the long request. This short probe cannot establish a specific cause or confirm authenticated access.
 
 The PoC follows the client-side polling flow in the [official JavaScript SDK](https://github.com/pCloud/pcloud-sdk-js/blob/master/src/oauth/index.js#L51-L85). The plugin requests the token directly from pCloud using the app key and a request ID.
 

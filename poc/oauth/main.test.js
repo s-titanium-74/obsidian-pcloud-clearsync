@@ -7,7 +7,7 @@ const { runInNewContext } = require("node:vm");
 const source = readFileSync(join(__dirname, "main.js"), "utf8");
 const callback = { state: "matching-fixture", code: "synthetic-code", hostname: "api.pcloud.com", locationid: "1" };
 
-function setup(replies = []) {
+function setup(replies = [], requestUrl) {
   const requests = [];
   const opened = [];
   const module = { exports: {} };
@@ -23,7 +23,7 @@ function setup(replies = []) {
     module,
     require: name => {
       assert.equal(name, "obsidian");
-      return { Plugin, Modal: class {}, Notice: class {} };
+      return { Plugin, Modal: class {}, Notice: class {}, requestUrl };
     },
     window: { setTimeout() {}, clearTimeout() {}, open(url) { opened.push(new URL(url)); } },
     URL,
@@ -57,6 +57,34 @@ function setup(replies = []) {
     },
   };
 }
+
+test("network check compares credential-free requests and suppresses raw errors", async () => {
+  const native = [];
+  const { plugin, requests, opened } = setup(
+    [new Error("private network details"), { result: 1128 }],
+    async options => {
+      native.push(options);
+      return { json: { result: 1128 } };
+    },
+  );
+  await plugin.checkNetwork();
+  assert.equal(plugin.status, "US web failed\nUS native OK\nEU web OK\nEU native OK");
+  assert.equal(plugin.request, null);
+  assert.equal(opened.length, 0);
+  assert.equal(native.length, 2);
+  assert.equal(requests.length, 2);
+  for (const options of [...native, ...requests.map(item => item.options)]) {
+    assert.equal(options.body, "grant_type=authorization_code");
+  }
+});
+
+test("cancelling a network check suppresses late results", async () => {
+  const { plugin } = setup([{ result: 1128 }, { result: 1128 }], () => new Promise(() => {}));
+  const check = plugin.checkNetwork();
+  plugin.cancel("Cancelled.");
+  await check;
+  assert.equal(plugin.status, "Cancelled.");
+});
 
 test("generates the RFC 7636 S256 challenge from the verifier", async () => {
   const { challengeFor } = setup();

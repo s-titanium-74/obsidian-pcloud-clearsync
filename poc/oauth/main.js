@@ -1,4 +1,4 @@
-const { Modal, Notice, Plugin, Setting } = require("obsidian");
+const { Modal, Notice, Plugin, Setting, requestUrl } = require("obsidian");
 
 const ACTION = "pcloud-clearsync-auth";
 const REDIRECT_URI = "obsidian://" + ACTION;
@@ -61,6 +61,26 @@ async function post(hostname, endpoint, fields, signal) {
     throw new ApiError("API rejected request (HTTP " + response.status + result + oauthError + ").");
   }
   return payload;
+}
+
+// A missing code should produce pCloud result 1128. Never pass credentials to this probe.
+async function probeTransport(hostname, native, signal) {
+  const url = "https://" + hostname + "/oauth2_token";
+  const body = "grant_type=authorization_code";
+  const contentType = "application/x-www-form-urlencoded";
+  try {
+    const response = native
+      ? await requestUrl({ url, method: "POST", contentType, body, throw: false })
+      : await fetch(url, {
+          method: "POST", body, headers: { "Content-Type": contentType },
+          credentials: "omit", redirect: "error", cache: "no-store", referrerPolicy: "no-referrer", signal,
+        });
+    const data = native ? response.json : await response.json();
+    if (data?.result === 1128) return "OK";
+    return Number.isSafeInteger(data?.result) ? "result " + data.result : "unexpected response";
+  } catch {
+    return "failed";
+  }
 }
 
 class PollModal extends Modal {
@@ -185,6 +205,7 @@ module.exports = class ClearSyncOAuthPoC extends Plugin {
     this.registerObsidianProtocolHandler(ACTION, params => this.handleCallback(params));
     this.addCommand({ id: "start", name: "Start pCloud OAuth test", callback: () => this.openTest(StartModal) });
     this.addCommand({ id: "poll", name: "Test pCloud poll_token", callback: () => this.openTest(PollModal) });
+    this.addCommand({ id: "transport", name: "Check pCloud network", callback: () => this.checkNetwork() });
     this.addCommand({ id: "cancel", name: "Cancel pCloud OAuth test", callback: () => this.cancel("Test cancelled.") });
     this.addCommand({ id: "status", name: "Show latest pCloud OAuth result", callback: () => new Notice(this.status, 12000) });
     this.addCommand({ id: "keychain", name: "Check test Keychain entry", callback: () => this.checkKeychain() });
@@ -195,6 +216,34 @@ module.exports = class ClearSyncOAuthPoC extends Plugin {
     this.modal = new TestModal(this.app);
     this.modal.plugin = this;
     this.modal.open();
+  }
+
+  async checkNetwork() {
+    if (this.request || this.pending) {
+      this.report("Wait for the current test or cancel it first.");
+      return;
+    }
+    const request = new AbortController();
+    this.request = request;
+    this.report("Checking pCloud network access without credentials.");
+    const results = [];
+    const checks = [];
+    for (const [region, host] of [["US", "api.pcloud.com"], ["EU", "eapi.pcloud.com"]]) {
+      for (const native of [false, true]) {
+        const label = region + (native ? " native" : " web");
+        const index = results.push(label + " timeout") - 1;
+        checks.push(probeTransport(host, native, request.signal).then(result => {
+          results[index] = label + " " + result;
+        }));
+      }
+    }
+    const timeout = new Promise(resolve => request.signal.addEventListener("abort", resolve, { once: true }));
+    const timer = window.setTimeout(() => request.abort(), REQUEST_MS);
+    await Promise.race([Promise.all(checks), timeout]);
+    window.clearTimeout(timer);
+    if (this.request !== request) return;
+    this.request = null;
+    this.report(results.join("\n"));
   }
 
   async poll(clientId) {
