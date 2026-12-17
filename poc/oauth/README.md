@@ -4,6 +4,7 @@
 
 ## Findings and decision
 
+- **Direct polling is the leading candidate.** On December 17, 2026, the Windows tester reported a successful `poll_token` run with only the test app key. The PoC received a token directly from pCloud and completed read-only `userinfo`. The run used no operator relay, app secret or Obsidian callback. The tester did not report the responding region. Android behavior and provider-side request ID protections remain open.
 - pCloud documents a code in the redirect query and an implicit bearer token in the redirect fragment. The tested US code exchange required `client_secret` even with the correct S256 verifier. With the secret supplied, the exchange succeeded with the correct verifier, an unrelated verifier, and the verifier omitted. The tested configuration therefore lacks effective S256 enforcement. [Authorization](https://docs.pcloud.com/methods/oauth_2.0/authorize.html) · [Token exchange](https://docs.pcloud.com/methods/oauth_2.0/oauth2_token.html)
 - The approved test app advertised a dedicated app folder on its consent screen. Its direct code callback reached the Windows plugin at `obsidian://pcloud-clearsync-auth`. The direct implicit callback also reached the plugin, which rejected it for missing state before making any API call. Redirect matching variants and Android delivery remain pending. [pCloud Android SDK setup](https://github.com/pCloud/pcloud-sdk-java#getting-started) · [Obsidian callback API](https://github.com/obsidianmd/obsidian-api/blob/master/obsidian.d.ts)
 - Unauthenticated HTTPS transport probes reached the US and EU API hosts. On both, a form POST to `oauth2_token` without a code returned pCloud result 1128, and a form POST to `userinfo` with a synthetic invalid token returned result 2094. The latter returned `Access-Control-Allow-Origin: *` for an example Obsidian origin. Authenticated `userinfo` subsequently succeeded from Windows on the US host. Authenticated EU and Android transport checks remain pending.
@@ -16,7 +17,7 @@ Each device run should record OS version, browser and version, Obsidian version,
 
 | Mode or check | Windows | Android |
 | --- | --- | --- |
-| Direct `poll_token` with app key only, followed by read-only `userinfo` | Pending | Pending |
+| Direct `poll_token` with app key only, followed by read-only `userinfo` | Passed | Pending |
 | Direct code + S256, correct verifier, blank secret | Callback delivered. US token exchange rejected with pCloud result 1073 | Pending |
 | Direct code + S256, wrong verifier, blank secret | Pending | Pending |
 | Direct code + S256, missing verifier, blank secret | Pending | Pending |
@@ -50,7 +51,7 @@ The Windows tester added the synthetic Keychain entry in one vault. The PoC read
 
 ### Direct polling with an app key
 
-The [official JavaScript SDK](https://github.com/pCloud/pcloud-sdk-js/blob/master/src/oauth/index.js#L51-L85) includes a client-side flow that uses an app key and a request ID. It could avoid an operator relay, an embedded secret and fragment delivery. A live test is needed to establish feasibility for this app.
+The PoC follows the client-side polling flow in the [official JavaScript SDK](https://github.com/pCloud/pcloud-sdk-js/blob/master/src/oauth/index.js#L51-L85). The plugin requests the token directly from pCloud using the app key and a request ID.
 
 1. Run **Test pCloud poll_token**, enter the test app key and click **Open pCloud in browser**. The PoC creates a fresh 160-bit random request ID, opens pCloud authorization and starts one long-running HTTPS POST per regional host. Keep the authorization URL private because it contains the request ID.
 2. Approve access with the test account and switch back to the same vault manually. Run **Show latest pCloud OAuth result**. Record the region and whether the PoC received a token and completed read-only `userinfo`. The PoC cancels the other request when a valid regional response arrives. It keeps the token in memory only.
