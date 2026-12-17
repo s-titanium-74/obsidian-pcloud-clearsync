@@ -63,6 +63,40 @@ async function post(hostname, endpoint, fields, signal) {
   return payload;
 }
 
+class PollModal extends Modal {
+  onOpen() {
+    this.setTitle("Test pCloud poll_token");
+    const key = this.contentEl.createEl("input", { attr: { placeholder: "Test app key" } });
+    new Setting(this.contentEl)
+      .setDesc("Approve in your browser, then return to this vault to see the result.")
+      .addButton(button => button.setButtonText("Open pCloud in browser").onClick(() => {
+        const clientId = key.value.trim();
+        if (!clientId) {
+          new Notice("Enter your pCloud test app key.");
+          return;
+        }
+        this.close();
+        this.plugin.poll(clientId);
+      }));
+  }
+
+  onClose() {
+    this.contentEl.empty();
+    this.plugin.modal = null;
+  }
+}
+
+async function pollRegion(hostname, locationid, fields, signal) {
+  const result = await post(hostname, "oauth2_token", fields, signal);
+  if (result.locationid != null && String(result.locationid) !== locationid) {
+    throw new ApiError("Inconsistent token region.");
+  }
+  if (typeof result.access_token !== "string" || !result.access_token) {
+    throw new ApiError("Missing access token.");
+  }
+  return { hostname, token: result.access_token };
+}
+
 class StartModal extends Modal {
   onOpen() {
     this.setTitle("Start pCloud OAuth test");
@@ -149,15 +183,68 @@ module.exports = class ClearSyncOAuthPoC extends Plugin {
   onload() {
     this.status = "No test started.";
     this.registerObsidianProtocolHandler(ACTION, params => this.handleCallback(params));
-    this.addCommand({ id: "start", name: "Start pCloud OAuth test", callback: () => {
-      if (this.modal) return;
-      this.modal = new StartModal(this.app);
-      this.modal.plugin = this;
-      this.modal.open();
-    } });
+    this.addCommand({ id: "start", name: "Start pCloud OAuth test", callback: () => this.openTest(StartModal) });
+    this.addCommand({ id: "poll", name: "Test pCloud poll_token", callback: () => this.openTest(PollModal) });
     this.addCommand({ id: "cancel", name: "Cancel pCloud OAuth test", callback: () => this.cancel("Test cancelled.") });
     this.addCommand({ id: "status", name: "Show latest pCloud OAuth result", callback: () => new Notice(this.status, 12000) });
     this.addCommand({ id: "keychain", name: "Check test Keychain entry", callback: () => this.checkKeychain() });
+  }
+
+  openTest(TestModal) {
+    if (this.modal) return;
+    this.modal = new TestModal(this.app);
+    this.modal.plugin = this;
+    this.modal.open();
+  }
+
+  async poll(clientId) {
+    if (this.request || this.pending) {
+      this.report("Wait for the current test or cancel it first.");
+      return;
+    }
+    const request = new AbortController();
+    this.request = request;
+    const expiresAt = Date.now() + SESSION_MS;
+    const timer = window.setTimeout(() => request.abort(), SESSION_MS);
+    const polls = new AbortController();
+    request.signal.addEventListener("abort", () => polls.abort(), { once: true });
+    let stage = "poll_token";
+    try {
+      // Match the SDK's 40-character ID with 160 bits from Web Crypto.
+      const fields = { client_id: clientId, request_id: randomValue().slice(0, 40) };
+      const url = new URL("https://my.pcloud.com/oauth2/authorize");
+      url.search = new URLSearchParams({ ...fields, response_type: "poll_token" }).toString();
+      window.open(url.href, "_blank", "noopener,noreferrer");
+      this.report("Waiting for pCloud approval. Return to Obsidian after allowing access.");
+      const { hostname, token } = await Promise.any([
+        pollRegion("api.pcloud.com", "1", fields, polls.signal),
+        pollRegion("eapi.pcloud.com", "2", fields, polls.signal),
+      ]);
+      polls.abort();
+      if (this.request !== request) return;
+      if (Date.now() >= expiresAt) {
+        this.report("Poll expired. Start a fresh test.");
+        return;
+      }
+      const region = hostname === "api.pcloud.com" ? "US" : "EU";
+      stage = region + " poll_token received. Read-only userinfo";
+      await post(hostname, "userinfo", { access_token: token }, request.signal);
+      if (this.request === request) this.report(region + " poll_token: read-only userinfo succeeded.");
+    } catch (error) {
+      if (this.request !== request) return;
+      if (request.signal.aborted || Date.now() >= expiresAt) {
+        this.report("Poll expired. Start a fresh test.");
+      } else if (error instanceof AggregateError) {
+        const details = error.errors.map(item => item instanceof ApiError ? item.message : "Local error.");
+        this.report("poll_token failed. US " + details[0] + " EU " + details[1]);
+      } else {
+        this.report(stage + ": " + (error instanceof ApiError ? error.message : "Local error."));
+      }
+    } finally {
+      polls.abort();
+      window.clearTimeout(timer);
+      if (this.request === request) this.request = null;
+    }
   }
 
   onunload() {
