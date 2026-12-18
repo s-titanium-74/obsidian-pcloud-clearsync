@@ -1,3 +1,4 @@
+import { isList, isRecord } from "./validation";
 import type { App } from "obsidian";
 import { SafeError } from "./errors";
 import { Local } from "./local";
@@ -17,16 +18,16 @@ function identifier(): string {
   return `${String(Date.now()).padStart(13, "0")}-${Array.from(random, n => n.toString(16).padStart(2, "0")).join("")}`;
 }
 
-function validVersion(value: Version): boolean {
-  return !!value && typeof value.hash === "string" && /^[0-9a-f]{64}$/i.test(value.hash)
-    && Number.isSafeInteger(value.size) && value.size >= 0
+function validVersion(value: unknown): value is Version {
+  return isRecord(value) && typeof value.hash === "string" && /^[0-9a-f]{64}$/i.test(value.hash)
+    && typeof value.size === "number" && Number.isSafeInteger(value.size) && value.size >= 0
     && (value.mtime === null || Number.isFinite(value.mtime));
 }
 
-function validHistory(entry: HistoryEntry): void {
-  if (!entry || typeof entry.path !== "string" || !Number.isFinite(entry.time)
+function validHistory(entry: unknown): asserts entry is HistoryEntry {
+  if (!isRecord(entry) || typeof entry.path !== "string" || !Number.isFinite(entry.time)
     || typeof entry.reason !== "string" || typeof entry.outcome !== "string"
-    || (entry.backup !== undefined && !ID.test(entry.backup))) {
+    || (entry.backup !== undefined && (typeof entry.backup !== "string" || !ID.test(entry.backup)))) {
     throw new SafeError("Recovery history is damaged.");
   }
   validatePath(entry.path);
@@ -65,12 +66,14 @@ export class Archive {
     const states = await this.states(dir);
     const latest = states[states.length - 1];
     if (!latest) return new Map();
-    const saved = JSON.parse(await this.adapter.read(latest));
-    if (saved.format !== 1 || saved.scope !== this.scope || !Array.isArray(saved.entries)) throw new SafeError("Sync state is damaged.");
+    const saved: unknown = JSON.parse(await this.adapter.read(latest));
+    if (!isRecord(saved) || saved.format !== 1 || saved.scope !== this.scope || !isList(saved.entries)) throw new SafeError("Sync state is damaged.");
     const checksum = (await version(new TextEncoder().encode(JSON.stringify(saved.entries)), null)).hash;
     if (checksum !== saved.checksum) throw new SafeError("Sync state integrity verification failed.");
     const result: Snapshot = new Map();
-    for (const [path, item] of saved.entries) {
+    for (const row of saved.entries) {
+      if (!isList(row) || row.length !== 2 || typeof row[0] !== "string") throw new SafeError("Sync state is damaged.");
+      const [path, item] = row;
       validatePath(path);
       if (excluded(path) || !validVersion(item) || result.has(path)) throw new SafeError("Sync state is damaged.");
       result.set(path, item);
@@ -92,10 +95,10 @@ export class Archive {
 
   private async backupMetadata(dir: string, id: string): Promise<Backup> {
     if (!ID.test(id)) throw new SafeError("Invalid backup identifier.");
-    const entry: Backup = JSON.parse(await this.adapter.read(`${dir}/${id}/metadata.json`));
+    const entry: unknown = JSON.parse(await this.adapter.read(`${dir}/${id}/metadata.json`));
     validHistory(entry);
-    if (entry.backup !== id || !validVersion(entry.version)) throw new SafeError("Backup metadata is damaged.");
-    return entry;
+    if (entry.backup !== id || !("version" in entry) || !validVersion(entry.version)) throw new SafeError("Backup metadata is damaged.");
+    return { ...entry, backup: id, version: entry.version };
   }
 
   private async verifiedData(dir: string, entry: Backup): Promise<Uint8Array> {
@@ -164,7 +167,7 @@ export class Archive {
   private async records(files: string[]): Promise<HistoryEntry[]> {
     const entries: HistoryEntry[] = [];
     for (const file of files.filter(path => HISTORY.test(path.split("/").pop()!))) {
-      const entry: HistoryEntry = JSON.parse(await this.adapter.read(file));
+      const entry: unknown = JSON.parse(await this.adapter.read(file));
       validHistory(entry);
       entries.push(entry);
     }

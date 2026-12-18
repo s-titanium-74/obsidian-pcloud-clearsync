@@ -10,7 +10,8 @@ function fixture(t) {
     children = [];
     listeners = new Map();
     attributes = new Map();
-    style = {};
+    addClass(...classes) { this.classes.push(...classes); }
+    classes = [];
     append(...children) { this.children.push(...children); }
     setAttribute(name, value) { this.attributes.set(name, value); }
     contains(node) { return this === node || this.children.some(child => child.contains(node)); }
@@ -62,7 +63,7 @@ test("persistent alert distinguishes severity and preserves user message as text
   assert.equal(pending.duration, 0);
   assert.match(pending.title.textContent, /Review pending/);
   assert.equal(pending.message.textContent, message);
-  assert.match(pending.title.style.color, /text-normal/);
+  assert.ok(pending.containerEl.classes.includes("pcloud-clearsync-alert-pending"));
   assert.equal(pending.review.textContent, "Review changes");
   assert.equal(pending.dismiss.textContent, "Dismiss");
   assert.equal(pending.containerEl.tabIndex, 0);
@@ -73,12 +74,12 @@ test("persistent alert distinguishes severity and preserves user message as text
   alerts.show("scope", "conflict", "2 conflicts");
   assert.ok(pending.hidden);
   assert.equal(pending.containerEl.inert, true);
-  assert.match(notices[1].title.style.color, /text-warning/);
+  assert.ok(notices[1].containerEl.classes.includes("pcloud-clearsync-alert-conflict"));
   assert.match(notices[1].title.textContent, /Unresolved conflicts/);
   alerts.show("scope", "error", "Try again");
   assert.ok(notices[1].hidden);
   assert.match(notices[2].title.textContent, /Sync failed/);
-  assert.match(notices[2].title.style.color, /text-error/);
+  assert.ok(notices[2].containerEl.classes.includes("pcloud-clearsync-alert-error"));
   alerts.clear();
   assert.ok(notices[2].hidden);
   assert.equal(notices[2].containerEl.listeners.size, 0);

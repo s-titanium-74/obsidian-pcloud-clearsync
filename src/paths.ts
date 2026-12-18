@@ -4,7 +4,7 @@ import { SafeError } from "./errors";
 // Use portable names across Windows, Android and pCloud.
 export function validatePath(path: string): void {
     for (const part of path.split("/")) {
-        if (!part || part === "." || part === ".." || /[\\:*?"<>|\u0000-\u001f]/u.test(part)
+        if (!part || part === "." || part === ".." || /[\\:*?"<>|]/u.test(part) || Array.from(part).some(char => char.charCodeAt(0) < 32)
             || /[. ]$/u.test(part) || /^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/iu.test(part)) {
             throw new SafeError("Unsafe file or folder name encountered. Sync stopped.");
         }

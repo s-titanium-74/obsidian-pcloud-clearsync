@@ -1,3 +1,4 @@
+import { isList, isRecord } from "./validation";
 import type { App, EventRef } from "obsidian";
 import { excluded } from "./paths";
 
@@ -27,15 +28,15 @@ export class SyncStatus {
 
   constructor(private readonly app: App, private readonly changed: () => void) {
     try {
-      const data = app.loadLocalStorage(STORAGE_KEY);
-      if (data?.version !== 1 || !validGeneration(data.generation)) return;
+      const data: unknown = app.loadLocalStorage(STORAGE_KEY);
+      if (!isRecord(data) || data.version !== 1 || !validGeneration(data.generation)) return;
       this.generation = data.generation;
-      if (!Array.isArray(data.markers)) return;
+      if (!isList(data.markers)) return;
       for (const entry of data.markers) {
-        if (!Array.isArray(entry)) continue;
+        if (!isList(entry)) continue;
         const [scope, marker] = entry;
         if (typeof scope === "string" && /^[a-zA-Z0-9_-]{0,128}:(EU|US)-\d+-\d+$/.test(scope) &&
-          validGeneration(marker?.generation) &&
+          isRecord(marker) && validGeneration(marker.generation) &&
           marker.generation <= this.generation && validState(marker.state)) {
           this.markers.set(scope, { generation: marker.generation, state: marker.state });
         }
