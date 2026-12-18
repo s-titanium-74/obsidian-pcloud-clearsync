@@ -69,7 +69,7 @@ export class Auth {
     if (signal.aborted) cancel();
     signal.addEventListener("abort", cancel, { once: true });
     const expiresAt = Date.now() + SESSION_MS;
-    const timer = setTimeout(cancel, SESSION_MS);
+    const timer = window.setTimeout(cancel, SESSION_MS);
     attempts.set(this.app, attempt);
     try {
       if (attempt.signal.aborted) throw new ApiError("Authorization cancelled.");
@@ -106,7 +106,7 @@ export class Auth {
       throw new ApiError("Could not start pCloud authorization.");
     } finally {
       attempt.abort();
-      clearTimeout(timer);
+      window.clearTimeout(timer);
       signal.removeEventListener("abort", cancel);
       if (attempts.get(this.app) === attempt) attempts.delete(this.app);
     }

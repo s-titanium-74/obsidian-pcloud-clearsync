@@ -193,7 +193,6 @@ export class Cloud implements Store {
   async scan(signal: AbortSignal): Promise<Snapshot> {
     this.cacheHits = 0;
     const versions: Snapshot = new Map();
-    const nextCache: ScanCache = new Map();
     try {
       const { snapshot, pending } = await this.scanListing(signal);
       let batch: typeof pending = [];
@@ -203,11 +202,9 @@ export class Cloud implements Store {
         const controller = new AbortController();
         const cancel = () => controller.abort();
         signal.addEventListener("abort", cancel, { once: true });
-        const tasks = batch.map(async ({ path, entry, key }) => {
+        const tasks = batch.map(async ({ path, entry }) => {
           const result = await version(await this.download(entry, controller.signal), mtime(entry));
           checkSignal(controller.signal);
-          // Publish only after every read, listing and stat succeeds.
-          if (key !== null) nextCache.set(path, { key, version: result });
           versions.set(path, result);
         });
         try {
@@ -227,7 +224,6 @@ export class Cloud implements Store {
         if (file.key !== null && cached?.key === file.key) {
           this.cacheHits++;
           versions.set(file.path, cached.version);
-          nextCache.set(file.path, cached);
           continue;
         }
         // Large files run alone. Digests and downloads hold complete buffers.
@@ -239,10 +235,14 @@ export class Cloud implements Store {
       }
       if (batch.length) await flush();
       checkSignal(signal);
-      // Retain listing order even when downloads finish out of order.
-      for (const { path } of pending) snapshot.set(path, { ...versions.get(path)! });
+      // Publish both maps in listing order. Download completion order must
+      // not invalidate the saved cache digest on the next unchanged scan.
       this.cache.clear();
-      for (const [path, cached] of nextCache) this.cache.set(path, cached);
+      for (const { path, key } of pending) {
+        const verified = versions.get(path)!;
+        snapshot.set(path, { ...verified });
+        if (key !== null) this.cache.set(path, { key, version: verified });
+      }
       return snapshot;
     } catch (error) {
       this.cache.clear();

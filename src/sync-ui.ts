@@ -11,7 +11,7 @@ class OperationModal extends Modal {
   private finish!: () => void;
   private pending: Promise<void> = Promise.resolve();
   private closed = false;
-  private closeTimer?: ReturnType<typeof setTimeout>;
+  private closeTimer?: number;
   private parentAbort = () => this.close();
 
   constructor(app: App, private parentSignal: AbortSignal, private render: (modal: OperationModal) => void) {
@@ -33,14 +33,14 @@ class OperationModal extends Modal {
 
   closeAfterSuccess(): void {
     if (!this.active || this.closeTimer !== undefined) return;
-    this.closeTimer = setTimeout(() => {
+    this.closeTimer = window.setTimeout(() => {
       if (this.active) this.close();
     }, 1200);
   }
 
   onClose(): void {
     this.closed = true;
-    clearTimeout(this.closeTimer);
+    window.clearTimeout(this.closeTimer);
     this.controller.abort();
     this.parentSignal.removeEventListener("abort", this.parentAbort);
     this.contentEl.empty();

@@ -94,7 +94,7 @@ test("storage failures stay optional and quota errors discard stale persisted da
   clearScans({});
 });
 
-test("bounded persistence prioritizes remote entries over local entries", async () => {
+test("large caches fit on restart and fall back to remote priority without compression", async t => {
   const data = storage();
   const instance = app(data);
   const large = maps();
@@ -103,6 +103,38 @@ test("bounded persistence prioritizes remote entries over local entries", async 
     large.local.set(name, localEntry);
     large.remote.set(name, remoteEntry);
   }
+  await saveScans(instance, large);
+  assert.equal(JSON.parse(data.get(slot).payload).schema, 2);
+  assert.ok(Buffer.byteLength(data.get(slot).payload) <= 1024 * 1024);
+  assert.deepEqual(await loadScans(app(data), scope), large);
+  assert.deepEqual(await loadScans(app(data), "public-app:EU-43-7"), blank("public-app:EU-43-7"));
+
+  const original = globalThis.CompressionStream;
+  t.after(() => { globalThis.CompressionStream = original; });
+  let compressions = 0;
+  globalThis.CompressionStream = class extends original {
+    constructor(format) { super(format); compressions++; }
+  };
+  await saveScans(instance, large);
+  const restarted = app(data);
+  const restored = await loadScans(restarted, scope);
+  await saveScans(restarted, restored);
+  assert.equal(compressions, 0);
+  const originalPayload = data.get(slot).payload;
+  data.get(slot).payload = originalPayload + " ";
+  await saveScans(restarted, restored);
+  assert.equal(compressions, 1);
+  assert.equal(data.get(slot).payload, originalPayload);
+  restored.remote.delete("notes/b.md");
+  await saveScans(restarted, restored);
+  assert.equal(compressions, 2);
+  assert.deepEqual(await loadScans(app(data), scope), restored);
+  const pending = saveScans(restarted, large);
+  clearScans(restarted);
+  await pending;
+  assert.equal(data.size, 0);
+
+  globalThis.CompressionStream = undefined;
   await saveScans(instance, large);
   const persisted = await loadScans(instance, scope);
   assert.ok(Buffer.byteLength(data.get(slot).payload) <= 1024 * 1024);
@@ -131,4 +163,28 @@ test("cancelled saves and concurrent clearing cannot resurrect a cleared cache",
   const newer = saveScans(instance, blank(scope));
   await Promise.all([old, newer]);
   assert.deepEqual(await loadScans(instance, scope), blank(scope));
+});
+
+test("compressed cache rejects malformed pairs, excessive expansion and invalid paths", async () => {
+  const { gzipSync } = require("node:zlib");
+  const data = storage();
+  const row = ["../note.md", remoteEntry.key, version.hash, version.size, version.mtime];
+  for (const text of ["[]".padStart(6 * 1024 * 1024 + 1), "[1]", JSON.stringify([[row, null]])]) {
+    const gzip = gzipSync(text).toString("base64");
+    const payload = JSON.stringify({ schema: 2, scope, gzip });
+    data.set(slot, { payload, sha256: createHash("sha256").update(payload).digest("hex") });
+    assert.deepEqual(await loadScans(app(data), scope), blank(scope));
+  }
+});
+
+test("a change after a verified save cannot persist an invalid row", async () => {
+  const data = storage();
+  const instance = app(data);
+  const current = maps();
+  await saveScans(instance, current);
+  await saveScans(instance, current);
+  assert.equal(data.size, 1);
+  current.remote.set("NOTES/B.md", remoteEntry);
+  await saveScans(instance, current);
+  assert.equal(data.size, 0);
 });

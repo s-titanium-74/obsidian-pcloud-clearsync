@@ -33,7 +33,7 @@ You need a pCloud account. Authorization opens at `my.pcloud.com`. The plugin us
 
 Obsidian SecretStorage holds the access token. Other installed plugins in the vault must be trusted. Local history, paths, scan metadata and recovery copies have no additional plugin encryption. Keep debug output private. Read the [security notes](SECURITY.md) before testing.
 
-Large vaults can exceed the persistent cache. A simulated 10,000-file restart downloaded 4,548 files again. See the [scale results](docs/scale.md) before using metered networks.
+Large vaults can exceed the persistent cache. In one 10,000-file simulation, compression eliminated 4,548 repeat downloads after restart. Results vary by file names, metadata and WebView support. See the [scale results](docs/scale.md) before using metered networks.
 
 ## Development
 

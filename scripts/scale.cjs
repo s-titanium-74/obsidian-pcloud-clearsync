@@ -1,4 +1,4 @@
-// Run with: node --expose-gc scripts/scale.cjs [1000|10000] [mock latency in ms]
+// Run with: node --expose-gc scripts/scale.cjs [1000|10000] [mock latency in ms] [--initial]
 const assert = require("node:assert/strict");
 const { createHash } = require("node:crypto");
 const fs = require("node:fs/promises");
@@ -12,6 +12,7 @@ const count = Number(process.argv[2] ?? 1000);
 const latency = Number(process.argv[3] ?? 0);
 assert.ok([1000, 10000].includes(count), "Choose 1,000 or 10,000 files.");
 assert.ok(Number.isFinite(latency) && latency >= 0, "Latency must be nonnegative.");
+const initial = process.argv[4] === "--initial";
 const filesPerFolder = 50;
 const scope = "scale:EU-1-1";
 const timestamp = new Date("2020-01-01T00:00:00Z");
@@ -28,7 +29,7 @@ function load() {
       resolveDir: join(__dirname, "../src"),
     },
     bundle: true, platform: "browser", format: "cjs", write: false,
-    external: ["obsidian", "fs"],
+    external: ["obsidian", "fs"], define: { window: "globalThis" },
   });
   const module = { exports: {} };
   new Function("module", "exports", "require", outputFiles[0].text)(module, module.exports, id => {
@@ -290,7 +291,7 @@ async function main() {
       fixtureBytes += data.length;
     }
     // Seed a fully synced baseline in one durable write. The measured phases start after setup.
-    await new Archive(app, scope).save(expected);
+    if (!initial) await new Archive(app, scope).save(expected);
     console.log(JSON.stringify({
       node: process.version, platform: os.platform(), cpu: os.cpus()[0].model,
       files: count, folders: folders.size, binaryFiles: count / 10, fixtureBytes, mockLatencyMs: latency,
@@ -302,6 +303,14 @@ async function main() {
       if (!envelope) return { payloadBytes: 0, persistedLocal: 0, persistedRemote: 0 };
       const { payload } = JSON.parse(envelope);
       const decoded = JSON.parse(payload);
+      if (decoded.gzip) {
+        const pairs = JSON.parse(require("node:zlib").gunzipSync(Buffer.from(decoded.gzip, "base64")));
+        return {
+          payloadBytes: Buffer.byteLength(payload),
+          persistedRemote: pairs.filter(pair => pair[0]).length,
+          persistedLocal: pairs.filter(pair => pair[1]).length,
+        };
+      }
       return {
         payloadBytes: Buffer.byteLength(payload), persistedLocal: decoded.local.length,
         persistedRemote: decoded.remote.length,
@@ -371,6 +380,22 @@ async function main() {
         assert.equal(step.remote?.hash, entry.hash);
       }
       return { ...actionCounts(lastPlan.steps), localHits: local.cacheHits, remoteHits: remote.cacheHits };
+    }
+
+    if (initial) {
+      await phase("initial reconciliation", async () => {
+        await newEngine();
+        const plan = await lastEngine.preview(true, signal);
+        assert.equal(plan.baselineSize, 0);
+        assert.equal(actionCounts(plan.steps).skip, count);
+        await lastEngine.apply(plan, true, 30, signal, () => {});
+        return actionCounts(plan.steps);
+      });
+      const snapshot = await new Archive(newApp(), scope).snapshot();
+      assert.equal(snapshot.size, count);
+      for (const [path, file] of expected) assert.equal(snapshot.get(path)?.hash, file.hash);
+      console.log(JSON.stringify({ verifiedFiles: count, processMaxRssMiB: Math.round(process.resourceUsage().maxRSS / 1024) }));
+      return;
     }
 
     await phase("cold preview", async () => {

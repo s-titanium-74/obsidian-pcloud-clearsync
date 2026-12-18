@@ -18,22 +18,20 @@ function fixture(t) {
   let running = false;
   let now = 1000;
   t.mock.method(Date, "now", () => now);
-  const originalDoc = global.document;
-  const originalWindow = global.window;
-  global.document = {
+  const workspaceDoc = {
     visibilityState: "visible",
     addEventListener: (name, callback) => visibility.set(name, callback),
     removeEventListener: (name, callback) => {
       if (visibility.get(name) === callback) visibility.delete(name);
     },
   };
-  global.window = {
+  workspaceDoc.defaultView = {
     addEventListener: (name, callback) => focus.set(name, callback),
     removeEventListener: (name, callback) => {
       if (focus.get(name) === callback) focus.delete(name);
     },
   };
-  t.after(() => { global.document = originalDoc; global.window = originalWindow; platform.isDesktop = false; });
+  t.after(() => { platform.isDesktop = false; });
   t.mock.method(global, "setTimeout", (callback, delay) => {
     const id = next++;
     timers.set(id, { callback, delay });
@@ -48,7 +46,7 @@ function fixture(t) {
   t.mock.method(global, "clearInterval", id => intervals.delete(id));
 
   const app = {
-    workspace: { onLayoutReady: callback => { layout = callback; } },
+    workspace: { containerEl: {ownerDocument: workspaceDoc}, onLayoutReady: callback => { layout = callback; } },
     vault: {
       configDir: "VaultSettings",
       on: (name, callback) => {
@@ -67,7 +65,7 @@ function fixture(t) {
     ready: () => layout?.(),
     emit: (name, path, oldPath) => events.get(name)?.({ path }, oldPath),
     foreground(state) {
-      global.document.visibilityState = state;
+      workspaceDoc.visibilityState = state;
       visibility.get("visibilitychange")?.();
     },
     focus: () => focus.get("focus")?.(),

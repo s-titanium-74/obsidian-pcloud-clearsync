@@ -1,26 +1,42 @@
 # Large vault simulation
 
-After `npm ci`, run each size in a fresh process.
+Run `npm ci` first. Each command uses a fresh process and a temporary vault.
 
 ```sh
+node --expose-gc scripts/scale.cjs 1000 0 --initial
 node --expose-gc scripts/scale.cjs 1000
 node --expose-gc scripts/scale.cjs 10000
 ```
 
-The harness uses a temporary local filesystem and simulated pCloud with zero added latency. It creates 50 files per folder, including 10% 16 KiB binary files. It seeds an already synchronized baseline in one write. A cold preview starts without cached hashes. This excludes the cost of first-time transfers and per-file baseline commits. Restart reconstructs the scan state from persistent storage within the process.
+To repeat the baseline, extract the trusted revision with `git archive d68f3b0` into a separate directory, install its dependencies and copy the current `scripts/scale.cjs` into that checkout. Repeat each command three times. The initial mode was added for this comparison. Original seeded baseline runs used the earlier harness with the same workload and timing boundaries.
 
-## One run on Linux under WSL
+The temporary local filesystem holds 50 files per folder, including 10% 16 KiB binary files. The simulated pCloud API adds no network latency. Initial reconciliation starts with identical trees and no baseline, then previews and applies the plan to record every file. It measures no first-time uploads. The other runs seed a synchronized baseline in one write. Cold preview has no cached hashes. Restart reconstructs the app, archive and scan state in the same process. Each seven-change run includes additions, edits, deletions and a conflict. The harness checks the final files on both sides and verifies five restored backups per run.
 
-Node 24.16.0 on an AMD Ryzen 7 255. Each cell gives elapsed milliseconds, simulated requests and file downloads. Network latency and Obsidian UI costs are excluded.
+## Results
 
-| Phase | 1,000 files | 10,000 files |
-| --- | ---: | ---: |
-| Cold preview | 583 / 3,001 / 1,000 | 5,008 / 30,001 / 10,000 |
-| Warm preview | 114 / 1 / 0 | 1,157 / 1 / 0 |
-| Restart preview | 131 / 1 / 0 | 4,349 / 13,645 / 4,548 |
-| Preview and apply seven changes | 347 / 149 / 26 | 2,587 / 149 / 26 |
-| Reconciled preview | 117 / 10 / 3 | 1,196 / 10 / 3 |
+Median milliseconds across three fresh processes per version on Linux under WSL, Node 24.16.0, AMD Ryzen 7 255. The baseline is `d68f3b0`. Positive percentages in the last column mean less time. Small differences can be machine noise. [Per-trial timings and counts](scale-results.csv) include process peak RSS for the whole run, including the simulated server.
 
-Each run checked the final files on both sides after additions, edits, deletions and a conflict. All five recovery copies per run restored correctly. Peak process RSS including the mock was 140 MiB and 431 MiB respectively. The seven changes wrote 976,372 and 9,745,972 bytes of archive state respectively.
+| Files | Operation | Before (ms) | After (ms) | Time saved |
+| ---: | --- | ---: | ---: | ---: |
+| 1,000 | Initial reconciliation | 4,549 | 3,973 | 12.7% |
+| 1,000 | Cold preview | 613 | 595 | 2.9% |
+| 1,000 | Warm preview | 115 | 113 | 1.7% |
+| 1,000 | Restart preview | 134 | 127 | 5.2% |
+| 1,000 | Changed preview and apply | 371 | 329 | 11.3% |
+| 1,000 | Reconciled preview | 117 | 121 | -3.4% |
+| 10,000 | Cold preview | 4,992 | 4,975 | 0.3% |
+| 10,000 | Warm preview | 1,122 | 1,056 | 5.9% |
+| 10,000 | Restart preview | 4,234 | 1,197 | 71.7% |
+| 10,000 | Changed preview and apply | 2,482 | 2,373 | 4.4% |
+| 10,000 | Reconciled preview | 1,145 | 1,208 | -5.5% |
 
-The smaller cache retained all local and remote entries in 378,842 bytes. At 10,000 files the [1 MiB cap](performance.md) retained 5,452 remote entries and no local entries in 1,048,451 bytes. This forced all local reads and 4,548 repeat downloads after restart. File names and metadata affect how many entries fit. See [issue #49](https://github.com/s-titanium-74/obsidian-pcloud-clearsync/issues/49). Avoid large vaults during testing, especially on mobile or metered connections.
+## Interpreting the measurements
+
+- At 10,000 files the restart preview went from 13,645 requests and 4,548 downloads to one recursive list and zero downloads. All 10,000 local and remote entries fit in the same 1 MiB budget. The previous build kept 5,452 remote entries and no local entries. At 1,000 files both builds needed just one restart request.
+- Seven changes still needed 149 simulated requests and 26 downloads for checks and transfers. At 10,000 files the seven state writes fell from 9,745,972 bytes to 1,395,595 bytes. Initial reconciliation at 1,000 files wrote 11,588,880 bytes instead of 69,795,500 across 1,000 commits. Counts exclude history, recovery copies and cache storage. See [checkpoint compatibility](recovery.md#checkpoint-compatibility).
+- Compression adds work when first saving a large cache or rebuilding it after changes. Repeat downloads depend on path lengths, metadata, content similarity, the storage quota and WebView compression support. Mobile can still hash the entire local tree. The results do not predict real pCloud transfer times or Android memory use. Follow the [device checklist](verification.md#large-vault-checks-before-claiming-support) before claiming support for large vaults.
+- Immediately after applying changes, the next preview took 4 ms longer at 1,000 files and 63 ms longer at 10,000. Both builds downloaded three files for that preview. Median peak RSS for the seeded 10,000-file process was 432 MiB before and 394 MiB after.
+
+## Small vault control
+
+Run `node scripts/benchmark.cjs d68f3b0 3 2 5` with the trusted baseline available in Git. This separate 100-file workload adds 2 ms per simulated request and alternates version order. Each median includes preview and apply. Cold sync took 595.5 → 596.8 ms, warm sync 36.1 → 30.6 ms, restart sync 33.3 → 33.8 ms and one local edit 121.8 → 122.8 ms. Small vaults already fit in the plain cache.
