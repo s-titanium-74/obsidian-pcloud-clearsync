@@ -42,13 +42,38 @@ export async function post<T>(region: Region, endpoint: Endpoint,
   return request("https://" + hosts[region] + "/" + endpoint,
     { method: "POST", body: fields instanceof FormData ? fields : new URLSearchParams(fields) },
     signal, async (response) => {
-      const payload = await response.json();
+      const payload = endpoint === "listfolder" || endpoint === "stat" || endpoint === "uploadfile"
+        ? parseMetadata(await response.text()) : await response.json();
       if (!response.ok || payload?.result !== 0) {
         const result = Number.isSafeInteger(payload?.result) ? ", pCloud result " + payload.result : "";
         throw new SafeError(endpoint + " failed (HTTP " + response.status + result + ").");
       }
       return payload as T;
     }, timeout);
+}
+
+// pCloud's content hash is an unsigned 64-bit integer. Preserve its JSON
+// spelling before JSON.parse can round it. Consume entire string tokens so
+// field-like text inside filenames (including escaped quotes) is untouched.
+function parseMetadata(body: string): { result?: number } {
+  const objects: Set<string>[] = [];
+  const parsed = body.replace(/("(?:[^"\\]|\\.)*")(\s*:\s*)(-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?)?|"(?:[^"\\]|\\.)*"|[{}]/g,
+    (token: string, key?: string, separator?: string, number?: string) => {
+      if (token === "{") objects.push(new Set());
+      if (token === "}") objects.pop();
+      if (key === undefined) return token;
+      const field = JSON.parse(key);
+      const fields = objects[objects.length - 1];
+      if (!fields || fields.has(field)) throw new SafeError("Ambiguous pCloud metadata response.");
+      fields.add(field);
+      if (number === undefined) return token;
+      if (field === "hash") return key + separator + JSON.stringify(number);
+      // Refuse IDs and sizes that could round to plausible integer values.
+      if (["fileid", "folderid", "parentfolderid", "size"].includes(field) &&
+          !/^(?:0|[1-9]\d*)$/.test(number)) return key + separator + JSON.stringify(number);
+      return token;
+    });
+  return JSON.parse(parsed);
 }
 
 async function nativeRequest<T>(native: NativeDownload, params: RequestUrlParam,

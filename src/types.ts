@@ -2,6 +2,8 @@ export type Region = "US" | "EU";
 export interface Session { region: Region; account: string; token: string }
 export interface Root { id: number; path: string }
 export interface Version { hash: string; size: number; mtime: number | null }
+export type CacheEntry = { key: string; version: Version };
+export type ScanCache = Map<string, CacheEntry>;
 export type Snapshot = Map<string, Version>;
 export type Action = "upload"|"download"|"delete-local"|"delete-remote"|"skip";
 export interface Step { path: string; local?: Version; remote?: Version; action: Action; reason: string; conflict: boolean }

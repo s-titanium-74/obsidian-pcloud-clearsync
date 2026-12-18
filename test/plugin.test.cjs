@@ -251,3 +251,38 @@ test("migrate timing and safety settings without disabling large-change protecti
   assert.equal(plugin.prefs.days,25);
   plugin.onunload();
 });
+
+test("scan caches are reused only within the active account, region and folder", async () => {
+  const {plugin, context} = fixture();
+  await plugin.onload();
+  Object.assign(context, {TextEncoder, crypto});
+  plugin.app.vault = {configDir: ".obsidian", adapter: {
+    exists: async () => true, list: async () => ({files: [], folders: []}),
+    stat: async () => ({type: "folder"}),
+  }};
+  let listings = 0;
+  context.fetch = async (_, request) => {
+    listings++;
+    const folderid = Number(request.body.get("folderid"));
+    return Response.json({result: 0, metadata: {folderid, isfolder: true, contents: []}});
+  };
+  plugin.prefs.mode = "manual";
+  async function scan(account, region, id) {
+    plugin.auth.session = () => ({account, region, token: "fixture-secret"});
+    plugin.root = () => ({id, path: "/"});
+    const before = listings;
+    await plugin.sync(false, true);
+    assert.equal(listings, before + 1);
+    return plugin.scans;
+  }
+  const first = await scan("1", "EU", 1);
+  assert.equal(await scan("1", "EU", 1), first);
+  const second = await scan("2", "EU", 1);
+  const third = await scan("2", "US", 1);
+  const fourth = await scan("2", "US", 2);
+  for (const side of ["local", "remote"]) {
+    assert.equal(new Set([first, second, third, fourth].map(pair => pair[side])).size, 4);
+  }
+  plugin.onunload();
+  assert.equal(plugin.scans, undefined);
+});

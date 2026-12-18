@@ -8,7 +8,7 @@ import { Local } from "./local";
 import { ClearSyncSettingTab, pickRoot } from "./settings";
 import { showHistory, showSync } from "./sync-ui";
 import { safeMessage, SafeError } from "./errors";
-import type { Root, Session, SyncOptions, Triggers } from "./types";
+import type { Root, Session, SyncOptions, Triggers, ScanCache } from "./types";
 import { prepare, reviewOutcome, type SyncOutcome } from "./policy";
 import { SyncStatus } from "./status";
 import { schedule } from "./triggers";
@@ -63,6 +63,7 @@ export default class ClearSyncPlugin extends Plugin {
   private lifetime = new AbortController();
   private operation?: AbortController;
   busy = "";
+  private scans?: { scope: string; local: ScanCache; remote: ScanCache };
   private tracker!: SyncStatus;
   private indicator?: HTMLElement;
   private triggerClock: { lastStart?: number } = {};
@@ -113,6 +114,7 @@ export default class ClearSyncPlugin extends Plugin {
   }
 
   onunload() {
+    this.scans = undefined;
     this.lifetime.abort();
     this.tracker?.stop();
     this.stopTriggers?.();
@@ -221,6 +223,7 @@ export default class ClearSyncPlugin extends Plugin {
   connect() {
     return this.run("Approve access in the browser, then return to Obsidian", async signal => {
       await this.auth.connect(signal);
+      this.scans = undefined;
       this.notify(this.status());
     });
   }
@@ -228,6 +231,7 @@ export default class ClearSyncPlugin extends Plugin {
   disconnect() {
     return this.run("Disconnecting", async () => {
       this.auth.disconnect();
+      this.scans = undefined;
       this.notify("Local credentials cleared. Revoke the app separately in pCloud account settings.");
     });
   }
@@ -244,6 +248,7 @@ export default class ClearSyncPlugin extends Plugin {
       const root = await pickRoot(this.app, session, signal);
       if (!root || signal.aborted) return;
       await this.persist({ ...this.prefs, roots: { ...this.prefs.roots, [identity(session)]: root } });
+      this.scans = undefined;
     });
   }
 
@@ -255,8 +260,11 @@ export default class ClearSyncPlugin extends Plugin {
       const scope = identity(session) + "-" + root.id;
       const archive = new Archive(this.app, scope);
       if (history) return showHistory(this.app, archive, signal);
-      const local = new Local(this.app, this.tracker);
-      const engine = new Engine(local, new Cloud(session, root, path => local.excludes(path), requestUrl), archive, this.prefs);
+      if (this.scans?.scope !== scope) {
+        this.scans = { scope, local: new Map(), remote: new Map() };
+      }
+      const local = new Local(this.app, this.tracker, this.scans.local);
+      const engine = new Engine(local, new Cloud(session, root, path => local.excludes(path), requestUrl, this.scans.remote), archive, this.prefs);
       const tracker = this.tracker;
       const generation = tracker.begin(scope);
       let outcome: SyncOutcome = "cancelled";

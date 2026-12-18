@@ -206,10 +206,11 @@ export class Archive {
     const cutoff = Date.now() - days * DAY;
     const dir = await this.directory();
     const listing = await this.adapter.list(dir);
-    const recorded = new Set((await this.records(listing.files)).map(entry => entry.backup));
+    let recorded: Set<string | undefined> | undefined;
     for (const folder of listing.folders) {
       const name = folder.split("/").pop()!;
       if (ID.test(name) && (await this.backupMetadata(dir, name)).time < cutoff) {
+        recorded ??= new Set((await this.records(listing.files)).map(entry => entry.backup));
         if (!recorded.has(name)) await this.record(await this.backupMetadata(dir, name));
         const staged = `${dir}/pending-${name}`;
         await this.adapter.rename(folder, staged);

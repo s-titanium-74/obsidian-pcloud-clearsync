@@ -180,6 +180,8 @@ test("local store stages writes, verifies expected contents, and excludes settin
     const root = await fs.mkdtemp(path.join(os.tmpdir(), "clearsync-local-"));
     t.after(() => fs.rm(root, {recursive:true, force:true}));
     const abs = value => path.join(root,value);
+    let reads = 0;
+    let listings = 0;
     const adapter = {
         getBasePath: () => root,
         stat: async value => {
@@ -190,6 +192,7 @@ test("local store stages writes, verifies expected contents, and excludes settin
             return stat && {type:stat.isDirectory() ? "folder" : "file",size:stat.size,mtime:stat.mtimeMs};
         },
         list: async value => {
+            listings++;
             const entries = await fs.readdir(abs(value),{withFileTypes:true});
             const full = entry => value ? value + "/" + entry.name : entry.name;
             return {
@@ -199,7 +202,10 @@ test("local store stages writes, verifies expected contents, and excludes settin
         },
         exists: value => fs.access(abs(value)).then(() => true, () => false),
         mkdir: value => fs.mkdir(abs(value)),
-        readBinary: async value => Uint8Array.from(await fs.readFile(abs(value))).buffer,
+        readBinary: async value => {
+            reads++;
+            return Uint8Array.from(await fs.readFile(abs(value))).buffer;
+        },
         writeBinary: (value,data) => fs.writeFile(abs(value),new Uint8Array(data)),
         rename: async (from,to) => {
             if (await adapter.exists(to)) throw new Error("Destination exists");
@@ -210,18 +216,58 @@ test("local store stages writes, verifies expected contents, and excludes settin
     class FileSystemAdapter {}
     Object.setPrototypeOf(adapter, FileSystemAdapter.prototype);
     let refuseNativeRename = false;
-    const native = { ...fs, rename: (from,to) => {
+    let coarseTime = false;
+    const native = { ...fs, lstat: async (name, options) => {
+        const stat = await fs.lstat(name, options);
+        if (coarseTime) stat.ctimeNs = (stat.ctimeNs / 1000000n) * 1000000n;
+        return stat;
+    }, rename: (from,to) => {
         if (refuseNativeRename) throw new Error("Raw private path: " + to);
         return fs.rename(from,to);
     }};
     const platform = {isDesktop:true};
     const {Local} = load("local", {obsidian:{Platform:platform,FileSystemAdapter},fs:{promises:native}});
-    const local = new Local({vault:{configDir:"settings",adapter}});
+    const app = {vault:{configDir:"settings",adapter}};
+    const cache = new Map();
+    const local = new Local(app, undefined, cache);
     await adapter.mkdir("settings");
     await adapter.writeBinary("settings/config.json",bytes("private").buffer);
     await local.write("notes/a.md",bytes("first"),undefined,signal);
+    const fixedTime = new Date("2025-01-01T00:00:00Z");
+    await fs.utimes(abs("notes/a.md"), fixedTime, fixedTime);
+    reads = listings = 0;
     const first = (await local.scan(signal)).get("notes/a.md");
-    assert.deepEqual([...await local.scan(signal)].map(([p])=>p),["notes/a.md"]);
+    assert.equal(reads, 1);
+    assert.equal(listings, 2);
+    const canCache = cache.has("notes/a.md");
+    reads = listings = 0;
+    assert.deepEqual([...await new Local(app, undefined, cache).scan(signal)], [["notes/a.md", first]]);
+    assert.equal(reads, canCache ? 0 : 1);
+    assert.equal(listings, 2);
+    // Uncertain timestamp precision and mobile adapters always read.
+    coarseTime = true;
+    reads = 0;
+    await local.scan(signal);
+    await local.scan(signal);
+    assert.equal(reads, 2);
+    assert.equal(cache.size, 0);
+    coarseTime = false;
+    platform.isDesktop = false;
+    reads = 0;
+    await local.scan(signal);
+    await local.scan(signal);
+    assert.equal(reads, 2);
+    platform.isDesktop = true;
+    await local.scan(signal);
+    const oldStat = await fs.stat(abs("notes/a.md"));
+    await fs.writeFile(abs("notes/a.md"), "other");
+    await fs.utimes(abs("notes/a.md"), oldStat.atime, oldStat.mtime);
+    const modified = (await local.scan(signal)).get("notes/a.md");
+    assert.notEqual(modified.hash, first.hash);
+    assert.equal(modified.size, first.size);
+    assert.equal(modified.mtime, first.mtime);
+    await assert.rejects(local.remove("notes/a.md", first, signal), /changed/);
+    await fs.writeFile(abs("notes/a.md"), "first");
     await local.write("notes/a.md",bytes("second"),first,signal);
     assert.equal(new TextDecoder().decode(await local.read("notes/a.md",signal)),"second");
     await assert.rejects(local.write("notes/a.md",bytes("stale"),first,signal), /changed/);
@@ -242,6 +288,20 @@ test("local store stages writes, verifies expected contents, and excludes settin
     await assert.rejects(local.write("SETTINGS/a.md",bytes("private"),undefined,signal), /Excluded/);
     await fs.symlink(abs("settings/config.json"),abs("link.md"));
     await assert.rejects(local.scan(signal), /Symbolic links/);
+    await fs.unlink(abs("link.md"));
+    const completedCache = new Map(cache);
+    const aborted = new AbortController();
+    aborted.abort();
+    await assert.rejects(local.scan(aborted.signal), /cancelled/);
+    assert.deepEqual(cache, completedCache);
+    await fs.writeFile(abs("notes/A.md"), "alias");
+    if ((await adapter.list("notes")).files.length === 2) {
+        await assert.rejects(local.scan(signal), /Conflicting/);
+        await fs.unlink(abs("notes/A.md"));
+    }
+    await fs.unlink(abs("notes/a.md"));
+    assert.equal((await local.scan(signal)).size, 0);
+    assert.equal(cache.size, 0);
 });
 
 
