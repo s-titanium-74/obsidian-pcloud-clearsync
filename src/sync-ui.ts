@@ -1,7 +1,7 @@
 import { App, Modal, Notice, TFile } from "obsidian";
 import type { Archive } from "./archive";
 import { requiresConfirmation, selectedAction, type Engine } from "./engine";
-import { prepare } from "./policy";
+import { prepare, reviewOutcome, type SyncOutcome } from "./policy";
 import { safeMessage } from "./errors";
 import type { Action, Choice, Plan, Progress, Root, SyncOptions, Version } from "./types";
 
@@ -80,7 +80,7 @@ function lineDiff(local: string, remote: string): Array<{ mark: string; text: st
 }
 
 function renderReview(dialog: OperationModal, engine: Engine, plan: Plan, choices: Map<string, Choice>,
-  options: SyncOptions, status: HTMLElement, cancel: HTMLButtonElement, result: (status: string) => void,
+  options: SyncOptions, status: HTMLElement, cancel: HTMLButtonElement, result: (status: string, outcome: SyncOutcome) => void,
   progress: (p: Progress) => void): void {
   const signal = dialog.controller.signal;
   const controls: Array<HTMLSelectElement | HTMLButtonElement> = [];
@@ -237,11 +237,11 @@ function renderReview(dialog: OperationModal, engine: Engine, plan: Plan, choice
         await engine.apply(plan, confirm.checked, options.days, signal, progress, choices);
         const deferred = plan.steps.filter(step => choices.get(step.path) === "defer").length;
         const message = deferred ? `Sync completed with ${deferred} deferred changes pending.` : "Sync completed.";
-        result(message);
+        result(message, deferred ? "pending" : "clean");
         if (dialog.active) status.setText(message);
       } catch (error) {
         const message = signal.aborted ? "Sync cancelled. Preview a new plan before retrying." : safeMessage(error);
-        result(message);
+        result(message, signal.aborted ? "cancelled" : "failed");
         if (dialog.active) status.setText(message);
       } finally {
         if (dialog.active) cancel.setText("Close");
@@ -252,7 +252,7 @@ function renderReview(dialog: OperationModal, engine: Engine, plan: Plan, choice
 }
 
 export async function showSync(app: App, root: Root, engine: Engine, options: SyncOptions,
-  signal: AbortSignal, result: (status: string) => void): Promise<void> {
+  signal: AbortSignal, result: (status: string, outcome: SyncOutcome) => void): Promise<void> {
   const modal = new OperationModal(app, signal, dialog => {
     dialog.titleEl.setText("Sync");
     dialog.contentEl.createEl("p", { text: `pCloud folder: ${root.path}` });
@@ -267,21 +267,21 @@ export async function showSync(app: App, root: Root, engine: Engine, options: Sy
       try {
         const review = await prepare(engine, options, operationSignal, progress);
         if (!dialog.active) {
-          result(review.plan ? review.status + " Review closed." : review.status);
+          result(review.plan ? review.status + " Review closed." : review.status, reviewOutcome(review));
           return;
         }
         status.setText(review.status);
         if (!review.plan) {
-          result(review.status);
+          result(review.status, reviewOutcome(review));
           cancel.setText("Close");
           return;
         }
         dialog.titleEl.setText("Review sync plan");
-        result(review.status);
+        result(review.status, reviewOutcome(review));
         renderReview(dialog, engine, review.plan, review.choices, options, status, cancel, result, progress);
       } catch (error) {
         const message = operationSignal.aborted ? "Sync cancelled." : safeMessage(error);
-        result(message);
+        result(message, operationSignal.aborted ? "cancelled" : "failed");
         if (dialog.active) { status.setText(message); cancel.setText("Close"); }
       }
     });

@@ -1,6 +1,7 @@
 import { FileSystemAdapter, Platform, type App, type DataAdapter } from "obsidian";
 import type { Snapshot, Store, Version } from "./types";
 import { checkSignal, excluded, registerPath, same, validatePath, version } from "./paths";
+import type { SyncStatus } from "./status";
 import { SafeError } from "./errors";
 
 // Obsidian exposes a Node-backed adapter only on desktop.
@@ -14,7 +15,7 @@ declare const require: (name: string) => {
 export class Local implements Store {
     private readonly adapter: DataAdapter;
 
-    constructor(private readonly app: App) {
+    constructor(private readonly app: App, private readonly status?: SyncStatus) {
         this.adapter = app.vault.adapter;
     }
 
@@ -142,9 +143,24 @@ export class Local implements Store {
         }
     }
 
+    private async track(path: string, mutation: () => Promise<void>): Promise<void> {
+        this.status?.writing(path);
+        let verified = false;
+        try {
+            await mutation();
+            verified = true;
+        } finally {
+            this.status?.written(path, verified);
+        }
+    }
+
     async write(path: string, data: Uint8Array, expected: Version | undefined, signal: AbortSignal): Promise<void> {
         this.eligible(path);
         await this.verify(path, expected, signal);
+        await this.track(path, () => this.stageAndReplace(path, data, expected, signal));
+    }
+
+    private async stageAndReplace(path: string, data: Uint8Array, expected: Version | undefined, signal: AbortSignal) {
         await this.verifyPath(path, true);
         const parent = path.substring(0, path.lastIndexOf("/") + 1);
         const stage = parent + ".clearsync-stage-" + crypto.randomUUID();
@@ -167,7 +183,9 @@ export class Local implements Store {
     async remove(path: string, expected: Version, signal: AbortSignal): Promise<void> {
         await this.verify(path, expected, signal);
         checkSignal(signal);
-        await this.adapter.remove(path);
-        await this.verify(path, undefined, signal);
+        await this.track(path, async () => {
+            await this.adapter.remove(path);
+            await this.verify(path, undefined, signal);
+        });
     }
 }

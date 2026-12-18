@@ -1,10 +1,16 @@
 import type { Engine } from "./engine";
 import type { Choice, Plan, Progress, Step, SyncOptions } from "./types";
 
+export type SyncOutcome = "pending" | "clean" | "failed" | "cancelled";
+
 export interface Review {
   plan?: Plan;
   choices: Map<string, Choice>;
   status: string;
+}
+
+export function reviewOutcome(review: Review): SyncOutcome {
+  return review.plan?.steps.some(step => step.action !== "skip") ? "pending" : "clean";
 }
 
 function decision(step: Step, options: SyncOptions): Choice {

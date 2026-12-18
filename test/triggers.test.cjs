@@ -1,19 +1,24 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const load = require("./load.cjs");
-const { schedule } = load("triggers");
-const off = { startup: false, resume: false, delay: 0, interval: 0 };
+const platform = {isDesktop: false};
+const { schedule } = load("triggers", {obsidian: {Platform: platform}});
+const off = { startup: false, resume: false, delay: 0, interval: 0, minimum: 0 };
 
 function fixture(t) {
   const events = new Map();
   const timers = new Map();
   const intervals = new Map();
   const visibility = new Map();
+  const focus = new Map();
   let next = 1;
   let layout;
   let runs = 0;
   let running = false;
+  let now = 1000;
+  t.mock.method(Date, "now", () => now);
   const originalDoc = global.document;
+  const originalWindow = global.window;
   global.document = {
     visibilityState: "visible",
     addEventListener: (name, callback) => visibility.set(name, callback),
@@ -21,7 +26,13 @@ function fixture(t) {
       if (visibility.get(name) === callback) visibility.delete(name);
     },
   };
-  t.after(() => { global.document = originalDoc; });
+  global.window = {
+    addEventListener: (name, callback) => focus.set(name, callback),
+    removeEventListener: (name, callback) => {
+      if (focus.get(name) === callback) focus.delete(name);
+    },
+  };
+  t.after(() => { global.document = originalDoc; global.window = originalWindow; platform.isDesktop = false; });
   t.mock.method(global, "setTimeout", (callback, delay) => {
     const id = next++;
     timers.set(id, { callback, delay });
@@ -48,16 +59,20 @@ function fixture(t) {
   };
 
   return {
-    start: triggers => schedule(app, { ...off, ...triggers }, () => { runs++; }, () => running),
+    start: (triggers, clock) => schedule(app, { ...off, ...triggers }, () => { runs++; }, () => running, clock),
     ready: () => layout?.(),
     emit: (name, path, oldPath) => events.get(name)?.({ path }, oldPath),
     foreground(state) {
       global.document.visibilityState = state;
       visibility.get("visibilitychange")?.();
     },
+    focus: () => focus.get("focus")?.(),
+    focusEvents: focus,
+    advance: duration => { now += duration; },
     fireTimers() {
-      for (const [id, { callback }] of [...timers]) {
+      for (const [id, { callback, delay }] of [...timers]) {
         timers.delete(id);
+        now += delay;
         callback();
       }
     },
@@ -73,6 +88,55 @@ function fixture(t) {
 test("disabled triggers access no Obsidian or browser lifecycle APIs", () => {
   const stop = schedule({}, off, () => assert.fail(), () => assert.fail());
   stop();
+});
+
+test("minimum automatic interval coalesces all sources and preserves the last delayed request", t => {
+  const f = fixture(t);
+  const clock = {};
+  const stop = f.start({startup: true, resume: true, delay: 3, interval: 1, minimum: 120}, clock);
+  f.ready();
+  f.fireTimers();
+  assert.equal(f.runs(), 1);
+  f.advance(60000);
+  f.fireIntervals();
+  assert.equal([...f.timers.values()][0].delay, 60000);
+  f.advance(1000);
+  f.emit("modify", "note.md");
+  assert.equal([...f.timers.values()][0].delay, 59000);
+  f.foreground("visible");
+  assert.equal(f.timers.size, 1);
+  assert.equal([...f.timers.values()][0].delay, 59000);
+  f.fireTimers();
+  assert.equal(f.runs(), 2);
+  f.emit("modify", "final.md");
+  f.busy(true);
+  f.fireTimers();
+  assert.equal(f.runs(), 2);
+  assert.equal(f.timers.size, 1);
+  f.busy(false);
+  f.fireTimers();
+  assert.equal(f.runs(), 3);
+  stop();
+  const stopAgain = f.start({resume: true, minimum: 120}, clock);
+  f.ready();
+  f.foreground("visible");
+  assert.equal([...f.timers.values()][0].delay, 120000);
+  stopAgain();
+});
+
+test("desktop focus and visibility resume share one timer and cleanup removes both", t => {
+  platform.isDesktop = true;
+  const f = fixture(t);
+  const stop = f.start({resume: true});
+  f.ready();
+  f.focus();
+  f.foreground("visible");
+  assert.equal(f.timers.size, 1);
+  f.fireTimers();
+  assert.equal(f.runs(), 1);
+  stop();
+  assert.equal(f.focusEvents.size, 0);
+  assert.equal(f.visibility.size, 0);
 });
 
 test("startup and foreground are coalesced, visible transitions trigger, and cleanup cancels callbacks", t => {

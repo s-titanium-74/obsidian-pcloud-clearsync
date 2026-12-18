@@ -73,90 +73,176 @@ export function pickRoot(app: App, session: Session, signal: AbortSignal): Promi
 
 export class ClearSyncSettingTab extends PluginSettingTab {
   private visible = false;
+  private state?: Setting;
   constructor(app: App, private readonly pluginRef: ClearSyncPlugin) { super(app, pluginRef); }
   hide() { this.visible = false; }
   refresh() { if (this.visible) this.display(); }
+  refreshState() {
+    if (this.visible) this.state?.setDesc(this.pluginRef.syncState());
+  }
 
   display() {
     this.visible = true;
     const el = this.containerEl;
     const plugin = this.pluginRef;
+    const prefs = plugin.prefs;
     el.empty();
-    el.createEl("p", { text: plugin.status() });
+
+    this.state = new Setting(el).setName("Current state").setDesc(plugin.syncState());
+    this.state.descEl.setAttribute("aria-live", "polite");
     if (plugin.busy) {
       new Setting(el).setName(plugin.busy)
         .addButton(b => b.setButtonText("Cancel").onClick(() => plugin.cancel()));
       return;
     }
     let connected = false;
-    try { connected = !!plugin.auth.session(); } catch { /* Status above explains the failure. */ }
+    let connection = plugin.status();
+    let root: Root | undefined;
+    try {
+      const session = plugin.auth.session();
+      connected = !!session;
+      if (session) connection = "Connected (" + session.region + ", account " + session.account + ").";
+      root = session ? plugin.root(session) : undefined;
+    } catch { /* Status above explains the failure. */ }
+
+    new Setting(el).setName("Connection").setHeading();
     new Setting(el).setName("pCloud")
-      .setDesc(APP_KEY ? "Test vaults only. Review permissions before approving access." :
-        "This build has no public app key. Install a configured build to connect.")
+      .setDesc(connection + (APP_KEY ? " Test vaults only. Review permissions before approving access." :
+        " This build has no public app key. Install a configured build to connect."))
       .addButton(b => b.setButtonText(connected ? "Reauthorize" : "Connect").setDisabled(!APP_KEY)
         .onClick(() => plugin.connect()))
       .addButton(b => b.setButtonText("Disconnect").onClick(() => plugin.disconnect()));
     if (connected) {
-      new Setting(el).setName("Sync folder").setDesc("The displayed path is from the last selection. Sync follows the folder ID.")
+      new Setting(el).setName("Sync folder").setDesc(root
+        ? root.path + " (ID " + root.id + "). Sync follows the folder ID."
+        : "Choose an existing pCloud folder.")
         .addButton(b => b.setButtonText("Choose").onClick(() => plugin.choose()));
-      new Setting(el).setName("Sync").setDesc("Run a sync using the selected application mode.")
-        .addButton(b => b.setCta().setButtonText("Sync").onClick(() => plugin.sync()))
-        .addButton(b => b.setButtonText("History and recovery").onClick(() => plugin.sync(true)));
     }
+
+    new Setting(el).setName("Sync").setHeading();
+    if (root) new Setting(el).setName("Last result").setDesc(plugin.lastResult());
+    new Setting(el).setName("Sync now").setDesc("Run a sync using the selected application mode.")
+      .addButton(b => b.setCta().setButtonText("Sync").setDisabled(!root).onClick(() => plugin.sync()));
     new Setting(el).setName("Application mode")
       .setDesc("Choose how sync plans are applied. Large runs always require review.")
-      .addDropdown(dropdown => dropdown.addOptions({
-        manual: "Manual review",
-        semi: "Automatic non-conflicts",
-        auto: "Automatic conflict policy",
-      }).setValue(plugin.prefs.mode).onChange(value => plugin.update({ mode: value as Mode })));
-    new Setting(el).setName("Automatic conflict policy")
-      .setDesc("Used in automatic policy mode. Equal or unknown timestamps defer newest and oldest decisions. An edit takes precedence over a deletion.")
-      .addDropdown(dropdown => dropdown.addOptions({
-        ask: "Ask (review conflicts)",
-        local: "Prefer this device",
-        remote: "Prefer pCloud",
-        newest: "Newest modification time",
-        oldest: "Oldest modification time",
-      }).setValue(plugin.prefs.policy).onChange(value => plugin.update({ policy: value as Policy })));
-    new Setting(el).setName("Sync on startup")
-      .setDesc("Trigger when this vault is ready.")
-      .addToggle(toggle => toggle.setValue(plugin.prefs.startup).onChange(startup => plugin.update({ startup })));
-    new Setting(el).setName("Sync on foreground")
-      .setDesc("Trigger when Obsidian returns to the foreground.")
-      .addToggle(toggle => toggle.setValue(plugin.prefs.resume).onChange(resume => plugin.update({ resume })));
-    let delay = String(plugin.prefs.delay);
-    let interval = String(plugin.prefs.interval);
-    const changes = new Setting(el).setName("File change delay (seconds)")
-      .setDesc("Wait after the last eligible vault change. Enter 0 to disable, or 1–3600 seconds.")
-      .addText(input => input.setValue(delay).onChange(value => { delay = value; }))
-      .addButton(button => button.setButtonText("Save").onClick(() => {
-        if (!/^\d+$/.test(delay) || +delay > 3600) {
-          changes.setDesc("Enter a whole number from 0 to 3600.");
-          return;
-        }
-        void plugin.update({ delay: +delay });
-      }));
-    const periodic = new Setting(el).setName("Sync interval (minutes)")
-      .setDesc("Trigger periodically while the vault is open. Enter 0 to disable, or 1–1440 minutes.")
-      .addText(input => input.setValue(interval).onChange(value => { interval = value; }))
-      .addButton(button => button.setButtonText("Save").onClick(() => {
-        if (!/^\d+$/.test(interval) || +interval > 1440) {
-          periodic.setDesc("Enter a whole number from 0 to 1440.");
-          return;
-        }
-        void plugin.update({ interval: +interval });
-      }));
-    let days = String(plugin.prefs.days);
-    const retention = new Setting(el).setName("Local backup retention (days)")
-      .setDesc("1–3650 days. Expired backups can be removed during sync in any application mode.")
-      .addText(t => t.setValue(days).onChange(value => { days = value; }))
-      .addButton(b => b.setButtonText("Save").onClick(() => {
-        if (!/^\d+$/.test(days) || +days < 1 || +days > 3650) {
-          retention.setDesc("Enter a whole number between 1 and 3650.");
-          return;
-        }
-        void plugin.update({ days: +days });
-      }));
+      .addDropdown(dropdown => {
+        dropdown.selectEl.setAttribute("aria-label", "Application mode");
+        dropdown.addOptions({
+          manual: "Manual review",
+          semi: "Automatic non-conflicts",
+          auto: "Automatic conflict policy",
+        }).setValue(prefs.mode).onChange(value => plugin.update({ mode: value as Mode }));
+      });
+    if (prefs.mode === "auto") {
+      new Setting(el).setName("Automatic conflict policy")
+        .setDesc("Equal or unknown timestamps defer newest and oldest decisions. An edit takes precedence over a deletion.")
+        .addDropdown(dropdown => {
+          dropdown.selectEl.setAttribute("aria-label", "Automatic conflict policy");
+          dropdown.addOptions({
+            ask: "Ask (review conflicts)",
+            local: "Prefer this device",
+            remote: "Prefer pCloud",
+            newest: "Newest modification time",
+            oldest: "Oldest modification time",
+          }).setValue(prefs.policy).onChange(value => plugin.update({ policy: value as Policy }));
+        });
+    }
+
+    new Setting(el).setName("Automatic timing").setHeading();
+    el.createEl("p", { text: "Triggers run while Obsidian is active. Closing the app or mobile suspension can delay a sync." });
+    const toggle = (name: string, description: string, value: boolean, save: (enabled: boolean) => void) =>
+      new Setting(el).setName(name).setDesc(description).addToggle(control => {
+        control.toggleEl.setAttribute("aria-label", name);
+        control.setValue(value).onChange(save);
+      });
+    toggle("Sync on startup", "Trigger when this vault is ready.", prefs.startup,
+      startup => void plugin.update({ startup }));
+    toggle("Sync on foreground", "Trigger when Obsidian returns to the foreground.", prefs.resume,
+      resume => void plugin.update({ resume }));
+    toggle("Sync after file changes", "Trigger after the last eligible vault change.", prefs.delay > 0,
+      enabled => void plugin.update({ delay: enabled ? 10 : 0 }));
+    if (prefs.delay > 0) {
+      this.number("File change delay (seconds)", "Wait this long after the last eligible change.",
+        prefs.delay, 1, 3600, delay => void plugin.update({ delay }));
+    }
+    toggle("Sync periodically", "Trigger periodically while the vault is open.", prefs.interval > 0,
+      enabled => void plugin.update({ interval: enabled ? 15 : 0 }));
+    if (prefs.interval > 0) {
+      this.number("Sync interval (minutes)", "Time between periodic triggers.",
+        prefs.interval, 1, 1440, interval => void plugin.update({ interval }));
+    }
+    if (prefs.startup || prefs.resume || prefs.delay > 0 || prefs.interval > 0) {
+      this.number("Minimum automatic sync interval (seconds)", "Limit how frequently automatic runs start. Set 0 for no minimum.",
+        prefs.minimum, 0, 3600, minimum => void plugin.update({ minimum }));
+    }
+
+    new Setting(el).setName("Backups and recovery").setHeading();
+    this.number("Local backup retention (days)", "Expired backups can be removed during sync in any application mode.",
+      prefs.days, 1, 3650, days => void plugin.update({ days }));
+    const usage = new Setting(el).setName("Local backup usage")
+      .setDesc(root ? "Checking local backup storage…" : "Choose a sync folder to view backup usage.");
+    usage.addButton(b => b.setButtonText("History and recovery").setDisabled(!root).onClick(() => plugin.sync(true)));
+    if (root) {
+      void plugin.backupUsage().then(result => {
+        usage.setDesc(result ? formatBytes(result.bytes) + " of " + formatBytes(result.limit) + " for this sync folder."
+          : "Backup usage unavailable.");
+      }).catch(() => usage.setDesc("Backup usage unavailable."));
+    }
+    el.createEl("p", { text: "Backups are unencrypted files on this device. Overwrites and deletions require verified backups within the storage limit." });
+
+    new Setting(el).setName("Safety").setHeading();
+    this.number("Large-change threshold (files)", "Require review when the number of planned changes reaches the threshold.",
+      prefs.changeLimit, 1, 10000, changeLimit => void plugin.update({ changeLimit }));
+    this.number("Deletion threshold (files)", "Require review when the number of planned deletions reaches the threshold.",
+      prefs.deleteLimit, 1, 10000, deleteLimit => void plugin.update({ deleteLimit }));
+    el.createEl("p", { text: "Deleting two or more files and at least a quarter of the previous baseline also requires review." });
+
+    el.createEl("p", { text: "Confirmation is always required for two or more deletions affecting at least 25% of previously synced files." });
+    new Setting(el).setName("Advanced").setHeading();
+    const exclusions = el.createEl("details");
+    exclusions.createEl("summary", { text: "Excluded files and folders" });
+    const list = exclusions.createEl("ul");
+    list.createEl("li", { text: "Hidden files and folders (names beginning with a dot), including their contents." });
+    list.createEl("li", { text: "The vault configuration folder, including plugin data and backups." });
+    const diagnostics = el.createEl("details");
+    diagnostics.createEl("summary", { text: "Diagnostics" });
+    diagnostics.createEl("p", { text: "Configuration summary without account details, folder paths or credentials." });
+    diagnostics.createEl("pre", { text: JSON.stringify({
+      configuredBuild: !!APP_KEY,
+      connected,
+      folderSelected: !!root,
+      mode: prefs.mode,
+      ...(prefs.mode === "auto" ? { policy: prefs.policy } : {}),
+      startup: prefs.startup, resume: prefs.resume, delay: prefs.delay, interval: prefs.interval,
+      minimum: prefs.minimum, retentionDays: prefs.days, changeLimit: prefs.changeLimit, deleteLimit: prefs.deleteLimit,
+    }, null, 2) });
   }
+
+  private number(name: string, description: string, initial: number, min: number, max: number,
+      save: (value: number) => void) {
+    let value = String(initial);
+    const setting = new Setting(this.containerEl).setName(name)
+      .setDesc(description + " " + min + "–" + max + ".");
+    setting.addText(input => {
+      input.inputEl.setAttribute("aria-label", name);
+      input.inputEl.setAttribute("inputmode", "numeric");
+      input.setValue(value).onChange(text => { value = text; });
+    }).addButton(button => {
+      button.buttonEl.setAttribute("aria-label", "Save " + name);
+      button.setButtonText("Save").onClick(() => {
+        if (!/^\d+$/.test(value) || +value < min || +value > max) {
+          setting.setDesc("Enter a whole number from " + min + " to " + max + ".");
+          return;
+        }
+        save(+value);
+      });
+    });
+  }
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return bytes + " B";
+  if (bytes < 1024 ** 2) return (bytes / 1024).toFixed(1) + " KiB";
+  if (bytes < 1024 ** 3) return (bytes / 1024 ** 2).toFixed(1) + " MiB";
+  return (bytes / 1024 ** 3).toFixed(2) + " GiB";
 }
