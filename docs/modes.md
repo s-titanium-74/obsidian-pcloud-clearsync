@@ -20,6 +20,14 @@ Scheduled runs leave one persistent notice when a review is needed. The notice d
 
 Click the notice or **Review changes** to scan both sides again. The alert clears when review opens. Closing the review without applying leaves the files pending. **Dismiss** hides the notice without accepting changes. Repeated identical notices stay dismissed until the alert changes or clears. The status bar remains available. The alert itself lasts only for the current plugin session. Switching accounts or folders clears it.
 
+## Comparing text and finishing a sync
+
+For eligible Markdown and text files present on both sides (up to 64 KiB each), choose **Compare text**. The bordered pane uses smaller monospace text and wraps long lines. The two number columns show local and pCloud line numbers in that order. A minus sign marks a line found only on this device. A plus sign marks a line found only on pCloud. Unmarked lines match. The legend stays visible as you scroll. These markers describe the versions. Use **Decision** to choose what to apply.
+
+If either version exceeds 400 lines, the pane shows both complete versions in separate sections. **Hide comparison** collapses the pane.
+
+After a successful foreground sync with no deferred changes, the dialog closes after 1.2 seconds. **Close** still works immediately. Errors, deferred changes and plans awaiting a decision stay open. An automatic check triggered in the background never opens a dialog.
+
 ## Debug mode
 
 Enable **Settings → ClearSync for pCloud → Advanced → Debug mode** during testing. It starts off on new and upgraded installations. Enabling it leaves sync timing, permissions and application mode unchanged. Three independent switches are available.
