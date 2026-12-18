@@ -1,3 +1,4 @@
+import { isList } from "./validation";
 import { getContent, post, postContentLink, request, ApiError, RequestFailure, type NativeDownload } from "./api";
 import { checkSignal, excluded, registerPath, same, validatePath, version } from "./paths";
 import type { Root, Session, Snapshot, Store, Version, ScanCache } from "./types";
@@ -117,13 +118,13 @@ export class Cloud implements Store {
       ? await postContentLink<ContentLink>(this.session.region, this.nativeDownload,
         { ...fields, access_token: this.session.token }, signal)
       : await this.call<ContentLink>("getfilelink", fields, signal);
-    if (!Array.isArray(result.hosts) || typeof result.path !== "string" ||
+    if (!isList(result.hosts) || typeof result.path !== "string" ||
         !result.path.startsWith("/") || result.path.startsWith("//") || /[\\\r\n#]/.test(result.path)) {
       throw new ApiError("Invalid pCloud content link.");
     }
     const host = result.hosts.find(host => typeof host === "string" &&
       /^(?:c[0-9]+|p-def[0-9]+|e[0-9]+def[0-9]+|ptok[0-9]+|def[0-9]+)\.pcloud\.com$/.test(host));
-    if (!host) throw new ApiError("Unsupported pCloud content host.");
+    if (typeof host !== "string") throw new ApiError("Unsupported pCloud content host.");
     const url = "https://" + host + result.path;
     const data = this.nativeDownload
       ? await getContent(url, this.nativeDownload, signal)

@@ -6,15 +6,18 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
 async function comparison(local, remote) {
   const nodes = [];
   class Element {
-    style = {};
+    addClass(...classes) { this.classes.push(...classes); }
+    classes = [];
     children = [];
     createEl(tag, options = {}) {
       const child = Object.assign(new Element(), {tag, text: options.text, attr: options.attr});
+      if (options.cls) child.addClass(options.cls);
       this.children.push(child);
       nodes.push(child);
       return child;
     }
-    createDiv() { return this.createEl("div"); }
+    createSpan(options) { return this.createEl("span", options); }
+    createDiv(options) { return this.createEl("div", options); }
     setText(text) { this.text = text; }
     scrollIntoView(options) { this.scrollOptions = options; }
     empty() { this.children.length = 0; this.text = ""; }
@@ -48,14 +51,13 @@ test("comparison pane is scrollable, labelled and shows additions, removals and 
   const {pane, button, close} = await comparison("same\n<old>\nend", "same\n<new>\nextra\nend");
   assert.equal(pane.attr["aria-label"], "Local and pCloud text comparison");
   assert.equal(pane.tabIndex, 0);
-  assert.equal(pane.style.overflow, "auto");
-  assert.match(pane.style.border, /background-modifier-border/);
+  assert.ok(pane.classes.includes("pcloud-clearsync-diff"));
   const [legend, unchanged, removed, added, extra, end] = pane.children;
-  assert.equal(legend.style.position, "sticky");
+  assert.ok(legend.classes.includes("pcloud-clearsync-diff-legend"));
   assert.equal(legend.children[0].text, "Text comparison");
   assert.deepEqual(legend.children[1].children.map(node => node.text), ["− Local only (1)", "+ pCloud only (2)", "Unmarked lines match"]);
-  assert.equal(legend.children[1].children[0].style.color, "var(--text-error)");
-  assert.equal(legend.children[1].children[1].style.color, "var(--text-success)");
+  assert.ok(legend.children[1].children[0].classes.includes("pcloud-clearsync-removed"));
+  assert.ok(legend.children[1].children[1].classes.includes("pcloud-clearsync-added"));
   assert.deepEqual(pane.scrollOptions, {block: "nearest"});
 
   const text = row => row.children[2].text;
@@ -67,10 +69,9 @@ test("comparison pane is scrollable, labelled and shows additions, removals and 
   assert.deepEqual(numbers(end), ["3", "4"]);
   assert.equal(text(removed), "- <old>");
   assert.equal(text(added), "+ <new>");
-  assert.match(removed.style.boxShadow, /text-error/);
-  assert.match(added.style.boxShadow, /text-success/);
-  assert.equal(removed.children[2].style.overflowWrap, "anywhere");
-  assert.equal(removed.children[2].style.whiteSpace, "pre-wrap");
+  assert.ok(removed.classes.includes("pcloud-clearsync-removed"));
+  assert.ok(added.classes.includes("pcloud-clearsync-added"));
+  assert.ok(removed.children[2].classes.includes("pcloud-clearsync-diff-content"));
   button.onclick();
   assert.equal(pane.hidden, true);
   assert.equal(pane.children.length, 0);
@@ -86,8 +87,7 @@ test("long comparisons show both complete versions with wrapping instead of comp
   assert.deepEqual(localSection.children.map(node => node.text), ["Local", local]);
   assert.deepEqual(remoteSection.children.map(node => node.text), ["pCloud", remote]);
   for (const section of [localSection, remoteSection]) {
-    assert.equal(section.children[1].style.overflowWrap, "anywhere");
-    assert.equal(section.children[1].style.whiteSpace, "pre-wrap");
+    assert.ok(section.children[1].classes.includes("pcloud-clearsync-diff-version"));
   }
   await close();
 });

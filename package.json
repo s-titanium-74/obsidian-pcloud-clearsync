@@ -7,16 +7,25 @@
     "typecheck": "tsc --noEmit --noUnusedLocals --noUnusedParameters --noFallthroughCasesInSwitch --noImplicitReturns",
     "test": "npm run build && node --test test/*.test.cjs poc/oauth/main.test.js",
     "check": "npm run typecheck && npm test",
-    "package": "npm run build && python3 scripts/package.py"
+    "package": "npm run build && python3 scripts/package.py",
+    "lint": "eslint ."
   },
   "devDependencies": {
+    "@eslint/js": "9.39.5",
     "esbuild": "0.25.12",
+    "eslint": "9.39.5",
+    "eslint-plugin-obsidianmd": "0.6.0",
     "obsidian": "1.11.4",
-    "typescript": "5.9.3"
+    "typescript": "5.9.3",
+    "typescript-eslint": "8.76.0"
   },
   "overrides": {
     "obsidian": {
       "moment": "2.31.0"
+    },
+    "eslint-plugin-n": {
+      "minimatch": "11.0.18"
     }
-  }
+  },
+  "license": "MIT"
 }

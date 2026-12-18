@@ -2,7 +2,7 @@
 
 ClearSync is an experimental bidirectional sync plugin for Obsidian. It previews changes between a vault and an existing pCloud folder, records decisions and makes local recovery copies before replacement or deletion.
 
-**Use only disposable test vaults and test accounts.** Windows and Android device validation, provider polling guarantees and production permissions are pending. No public release is available. The minimum target is Obsidian 1.11.5. Community-directory submission is outside this preview.
+**Use only disposable test vaults and test accounts.** Windows testing is partial. Android verification, provider polling guarantees and production permissions are pending. Sync is disabled on iOS. No public release is available. The minimum target is Obsidian 1.11.5. Community-directory submission is outside this preview.
 
 ## Try the preview
 
@@ -12,6 +12,10 @@ ClearSync is an experimental bidirectional sync plugin for Obsidian. It previews
 4. Select an [application mode](docs/modes.md) before running **ClearSync for pCloud: Sync**. New setups apply non-conflicting changes immediately, including deletions. Existing settings retain manual review. Choose **Manual review** to preview everything before applying. Optional automatic triggers start disabled. Closing a review leaves completed changes in place.
 5. Check the desktop status bar, mobile ribbon or **Show status** command for [pending changes](docs/modes.md#status-and-settings). Click a review notice or the desktop status bar to inspect a fresh plan before applying anything. Remote changes are detected on the next scan. For timing diagnostics, enable [Debug mode](docs/modes.md#debug-mode) under **Advanced**.
 6. Check **History and recovery**. View small text backups or restore a separate copy. Disconnect clears local credentials. Revoke access separately in pCloud.
+
+![A conflicting note with local and pCloud edits highlighted](docs/review.png)
+
+The plugin rendered this example with synthetic notes in a minimal browser host. Appearance varies by Obsidian theme.
 
 ## What sync does
 
@@ -23,6 +27,18 @@ ClearSync is an experimental bidirectional sync plugin for Obsidian. It previews
 
 See [sync rules and limits](docs/sync.md), [backup storage](docs/recovery.md), [connection and network destinations](docs/cloud.md), [device tests and troubleshooting](docs/verification.md), and [the OAuth PoC](poc/oauth/README.md).
 
+## Privacy and limits
+
+You need a pCloud account. Authorization opens at `my.pcloud.com`. The plugin uses HTTPS to send files and metadata to the regional API at `api.pcloud.com` or `eapi.pcloud.com` and downloads from pCloud content servers. Check that consent limits access to the dedicated app folder. Folder selection controls which files sync within that grant.
+
+Obsidian SecretStorage holds the access token. Other installed plugins in the vault must be trusted. Local history, paths, scan metadata and recovery copies have no additional plugin encryption. Keep debug output private. Read the [security notes](SECURITY.md) before testing.
+
+Large vaults can exceed the persistent cache. A simulated 10,000-file restart downloaded 4,548 files again. See the [scale results](docs/scale.md) before using metered networks.
+
 ## Development
 
 Use Node.js 24. Run `npm ci` and `npm run check` for TypeScript checks, the browser bundle, automated tests and OAuth PoC regressions. The production entry point is `src/main.ts`. The separate PoC remains under `poc/oauth`.
+
+Run `npm run lint` for Obsidian checks and `python3 test/package_smoke.py` for isolated packaging checks. See the [changelog](CHANGELOG.md) and [release and rollback checklist](docs/release.md).
+
+Licensed under the [MIT License](LICENSE).

@@ -15,3 +15,4 @@ await build({
   external: ["obsidian"],
 });
 await copyFile("manifest.json", "dist/manifest.json");
+await copyFile("styles.css", "dist/styles.css");

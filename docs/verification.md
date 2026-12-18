@@ -32,7 +32,7 @@ A later Windows run confirmed that the existing configuration migrated to manual
 
 The Windows status check showed the six grouped settings sections and local backup usage. Creating a temporary eligible note marked the vault pending in settings and the status bar with automatic triggers disabled. The pending indicator survived plugin reload. Removing the note and closing a read-only preview with no changes cleared the marker. No sync was applied in this check.
 
-Full application restart, independent accounts, revocation, optional trigger timing and automatic time-based policies remain pending on devices.
+A [Windows restart test](performance.md#first-sync-after-restarting-obsidian) confirmed automatic startup previews in manual mode. Repeat the checklist with the candidate build. Independent accounts, revocation, foreground timing, clickable alerts, diff layout and time-based policies still need device coverage.
 
 ## Authorization and release decisions
 
@@ -51,7 +51,15 @@ Full application restart, independent accounts, revocation, optional trigger tim
 5. Edit the same note differently on each side several seconds apart. Confirm that the newer content is suggested and choose a version. Test equal timestamps with automatic newest and oldest policies if the device allows. Both should defer. Change a target after preview and expect a stale-plan stop. Start a fresh preview.
 6. Delete a synced note on one side and edit it on the other. Approve restoration of the edited note and check both sides. Delete it again without editing the survivor. Check the planned deletion and apply. Open **History and recovery** and restore the prior note to a separate filename. Check the original path stays absent.
 7. Add 20 small disposable files. Check the second confirmation is required. Cancel during transfer or turn off networking. Restart and replan. Confirm previously completed files are intact and incomplete transfers have no final filenames. Check staged leftovers only after sync has stopped.
-8. Verify provider revocation and disconnect. Report only step numbers, pass/fail, platform versions, region, sanitized error codes and unexpected counts. Omit file paths, note contents, credentials and authorization links.
+8. Move a nested folder and rename a note. Review the resulting additions and deletions. Check attachment hashes and restore an old version. On two devices sharing a disposable root, edit the same note offline. Sync one device at a time. Include an unrelated change and verify it syncs while the conflict waits for review in automatic non-conflict mode.
+9. Enable one trigger at a time. Test startup, foreground return, edits and interval checks. In manual mode, open the review from the notice and desktop status bar. Verify text comparison on a narrow screen, automatic closing after success and persistent error or deferred status. Disable debug mode after recording timings.
+10. Verify provider revocation and disconnect. Report only step numbers, pass/fail, platform versions, region, sanitized error codes and unexpected counts. Omit file paths, note contents, credentials and authorization links.
+
+Record each run under [device verification](https://github.com/s-titanium-74/obsidian-pcloud-clearsync/issues/48). Use a separate row for each device and region. Include independent-account results without account identifiers.
+
+| Commit and ZIP checksum | OS, Obsidian, browser | Region and grant | Steps passed | Failed or skipped steps and sanitized observations |
+| --- | --- | --- | --- | --- |
+| | | | | |
 
 ## Troubleshooting
 

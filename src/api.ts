@@ -1,3 +1,4 @@
+import { isRecord } from "./validation";
 import type { Region } from "./types";
 import type { RequestUrlParam, RequestUrlResponse } from "obsidian";
 
@@ -45,7 +46,7 @@ export async function post<T>(region: Region, endpoint: Endpoint,
     signal, async (response) => {
       const metadata = endpoint === "listfolder" || endpoint === "stat" || endpoint === "uploadfile";
       const body = metadata ? await response.text() : undefined;
-      let payload;
+      let payload: unknown;
       try {
         payload = body !== undefined ? parseMetadata(body) : await response.json();
       } catch (error) {
@@ -53,11 +54,12 @@ export async function post<T>(region: Region, endpoint: Endpoint,
         if (!response.ok) throw new RequestFailure("pCloud metadata request failed (HTTP " + response.status + ").");
         throw new SafeError("Invalid pCloud metadata response.");
       }
-      if (!response.ok || payload?.result !== 0) {
-        if (metadata && response.ok && !Number.isSafeInteger(payload?.result)) {
+      const code = isRecord(payload) ? payload.result : undefined;
+      if (!response.ok || code !== 0) {
+        if (metadata && response.ok && !Number.isSafeInteger(code)) {
           throw new SafeError("Invalid pCloud metadata response.");
         }
-        const result = Number.isSafeInteger(payload?.result) ? ", pCloud result " + payload.result : "";
+        const result = typeof code === "number" && Number.isSafeInteger(code) ? ", pCloud result " + code : "";
         throw new RequestFailure(endpoint + " failed (HTTP " + response.status + result + ").");
       }
       return payload as T;
@@ -67,14 +69,15 @@ export async function post<T>(region: Region, endpoint: Endpoint,
 // pCloud's content hash is an unsigned 64-bit integer. Preserve its JSON
 // spelling before JSON.parse can round it. Consume entire string tokens so
 // field-like text inside filenames (including escaped quotes) is untouched.
-function parseMetadata(body: string): { result?: number } {
+function parseMetadata(body: string): unknown {
   const objects: Set<string>[] = [];
   const parsed = body.replace(/("(?:[^"\\]|\\.)*")(\s*:\s*)(-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?)?|"(?:[^"\\]|\\.)*"|[{}]/g,
     (token: string, key?: string, separator?: string, number?: string) => {
       if (token === "{") objects.push(new Set());
       if (token === "}") objects.pop();
       if (key === undefined) return token;
-      const field = JSON.parse(key);
+      const field: unknown = JSON.parse(key);
+      if (typeof field !== "string") throw new SafeError("Invalid metadata field.");
       const fields = objects[objects.length - 1];
       if (!fields || fields.has(field)) throw new SafeError("Ambiguous pCloud metadata response.");
       fields.add(field);
@@ -131,9 +134,10 @@ export async function postContentLink<T>(region: Region, native: NativeDownload,
     contentType: "application/x-www-form-urlencoded", body: new URLSearchParams(fields).toString(),
     throw: false,
   }, signal, response => {
-    const payload = response.json;
-    if (!successfulStatus(response.status) || payload?.result !== 0) {
-      const result = Number.isSafeInteger(payload?.result) ? ", pCloud result " + payload.result : "";
+    const payload: unknown = response.json;
+    const code = isRecord(payload) ? payload.result : undefined;
+    if (!successfulStatus(response.status) || code !== 0) {
+      const result = typeof code === "number" && Number.isSafeInteger(code) ? ", pCloud result " + code : "";
       throw new SafeError("getfilelink failed (" + describeStatus(response.status) + result + ").");
     }
     return payload as T;

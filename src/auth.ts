@@ -1,3 +1,4 @@
+import { isRecord } from "./validation";
 import type { App } from "obsidian";
 import type { Region, Session } from "./types";
 import { APP_KEY } from "./key";
@@ -17,7 +18,8 @@ function validSession(value: unknown): value is Session {
 async function poll(region: Region, fields: Record<string, string>, signal: AbortSignal): Promise<Session> {
   const result = await post<{ access_token?: unknown; locationid?: unknown; hostname?: unknown }>(
     region, "oauth2_token", fields, signal, SESSION_MS);
-  if ((result.locationid != null && String(result.locationid) !== (region === "US" ? "1" : "2")) ||
+  const location = region === "US" ? 1 : 2;
+  if ((result.locationid != null && result.locationid !== location && result.locationid !== String(location)) ||
       (result.hostname != null && result.hostname !== (region === "US" ? "api.pcloud.com" : "eapi.pcloud.com"))) {
     throw new ApiError("Inconsistent pCloud token region.");
   }
@@ -47,7 +49,9 @@ export class Auth {
     try {
       const value = storage.getSecret(KEY);
       if (!value) return null;
-      const { appKey, session: saved } = JSON.parse(value);
+      const parsed: unknown = JSON.parse(value);
+      if (!isRecord(parsed)) throw new Error();
+      const { appKey, session: saved } = parsed;
       if (appKey !== this.appKey) return null;
       if (!validSession(saved)) throw new Error();
       return saved;

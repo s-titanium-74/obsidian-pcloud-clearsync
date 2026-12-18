@@ -96,71 +96,36 @@ function lineDiff(local: string, remote: string): DiffLine[] | null {
 
 function renderComparison(pane: HTMLElement, local: string, remote: string): void {
   const lines = lineDiff(local, remote);
-  const legend = pane.createDiv();
-  legend.style.position = "sticky";
-  legend.style.top = "0";
-  legend.style.zIndex = "1";
-  legend.style.padding = "0.5em 0.7em";
-  legend.style.backgroundColor = "var(--background-secondary)";
-  legend.style.borderBottom = "1px solid var(--background-modifier-border)";
-  legend.style.fontSize = "var(--font-ui-small)";
+  const legend = pane.createDiv({ cls: "pcloud-clearsync-diff-legend" });
   legend.createEl("strong", { text: "Text comparison" });
   if (lines) {
     const removed = lines.filter(line => line.mark === "-").length;
     const added = lines.filter(line => line.mark === "+").length;
-    const counts = legend.createDiv();
-    counts.style.display = "flex";
-    counts.style.flexWrap = "wrap";
-    counts.style.gap = "0.2em 0.8em";
-    counts.createEl("span", { text: `− Local only (${removed})` }).style.color = "var(--text-error)";
-    counts.createEl("span", { text: `+ pCloud only (${added})` }).style.color = "var(--text-success)";
-    counts.createEl("span", { text: "Unmarked lines match" });
-    const columns = legend.createEl("div", { text: "Line numbers · Local | pCloud" });
-    columns.style.color = "var(--text-muted)";
+    const counts = legend.createDiv({ cls: "pcloud-clearsync-diff-counts" });
+    counts.createSpan({ cls: "pcloud-clearsync-removed", text: `− Local only (${removed})` });
+    counts.createSpan({ cls: "pcloud-clearsync-added", text: `+ pCloud only (${added})` });
+    counts.createSpan({ text: "Unmarked lines match" });
+    legend.createDiv({ cls: "pcloud-clearsync-diff-columns", text: "Line numbers · Local | pCloud" });
     for (const line of lines) {
-      const row = pane.createDiv();
-      row.style.display = "grid";
-      row.style.gridTemplateColumns = "3ch 3ch minmax(0, 1fr)";
-      row.style.columnGap = "0.5ch";
-      row.style.padding = "0.1em 0.4em";
-      row.style.fontFamily = "var(--font-monospace)";
-      row.style.fontSize = "0.88em";
-      row.style.lineHeight = "1.5";
-      row.style.backgroundColor = "var(--background-primary)";
+      const row = pane.createDiv({ cls: "pcloud-clearsync-diff-row" });
       if (line.mark !== " ") {
-        const color = line.mark === "-" ? "var(--text-error)" : "var(--text-success)";
-        row.style.backgroundColor = `color-mix(in srgb, ${color} 12%, var(--background-primary))`;
-        row.style.boxShadow = `inset 2px 0 ${color}`;
+        row.addClass(line.mark === "-" ? "pcloud-clearsync-removed" : "pcloud-clearsync-added");
       }
       for (const [name, number] of [["Local", line.local], ["pCloud", line.remote]] as const) {
-        const gutter = row.createEl("span", {
+        row.createSpan({
+          cls: "pcloud-clearsync-diff-gutter",
           text: number === undefined ? "" : String(number),
           attr: { "aria-label": number === undefined ? `No ${name} line` : `${name} line ${number}` },
         });
-        gutter.style.textAlign = "right";
-        gutter.style.color = "var(--text-muted)";
-        gutter.style.userSelect = "none";
       }
-      const contents = row.createEl("span", { text: `${line.mark} ${line.text}` });
-      contents.style.whiteSpace = "pre-wrap";
-      contents.style.overflowWrap = "anywhere";
-      contents.style.paddingLeft = "2ch";
-      contents.style.textIndent = "-2ch";
+      row.createSpan({ cls: "pcloud-clearsync-diff-content", text: `${line.mark} ${line.text}` });
     }
   } else {
-    legend.createEl("div", { text: "Long text. Complete versions shown below." });
+    legend.createDiv({ text: "Long text. Complete versions shown below." });
     for (const [name, contents] of [["Local", local], ["pCloud", remote]]) {
-      const section = pane.createDiv();
-      section.style.padding = "0.6em";
-      section.style.borderBottom = "1px solid var(--background-modifier-border)";
+      const section = pane.createDiv({ cls: "pcloud-clearsync-diff-section" });
       section.createEl("strong", { text: name });
-      const text = section.createEl("pre", { text: contents });
-      text.style.whiteSpace = "pre-wrap";
-      text.style.overflowWrap = "anywhere";
-      text.style.fontFamily = "var(--font-monospace)";
-      text.style.fontSize = "0.88em";
-      text.style.lineHeight = "1.5";
-      text.style.margin = "0.4em 0 0";
+      section.createEl("pre", { cls: "pcloud-clearsync-diff-version", text: contents });
     }
   }
 }
@@ -173,18 +138,13 @@ function renderReview(dialog: OperationModal, engine: Engine, plan: Plan, choice
   const conflicts = plan.steps.filter(step => step.conflict && step.local && step.remote);
   const summary = dialog.contentEl.createEl("p");
   dialog.contentEl.createEl("p", { text: `Overwritten or deleted versions are backed up on this device for ${options.days} days. Restore a separate file from Sync history. Deferred conflicts remain pending for a future sync.` });
-  const bulk = dialog.contentEl.createDiv();
-  bulk.style.display = "flex";
-  bulk.style.flexWrap = "wrap";
-  bulk.style.gap = "0.4em";
+  const bulk = dialog.contentEl.createDiv({ cls: "pcloud-clearsync-actions" });
   const selectors = new Map<string, HTMLSelectElement>();
-  const list = dialog.contentEl.createDiv();
-  list.style.maxHeight = "45vh";
-  list.style.overflowY = "auto";
+  const list = dialog.contentEl.createDiv({ cls: "pcloud-clearsync-review-list" });
   const warning = dialog.contentEl.createEl("p", { text: "This selection exceeds the large-change threshold. Review the changes and deletions before confirming." });
   const confirmLabel = dialog.contentEl.createEl("label");
   const confirm = confirmLabel.createEl("input", { type: "checkbox" });
-  confirmLabel.createEl("span", { text: " I confirm this large sync." });
+  confirmLabel.createSpan({ text: " I confirm this large sync." });
   const apply = dialog.contentEl.createEl("button", { text: "Apply plan" });
   let busy = false;
   let finished = false;
@@ -209,7 +169,7 @@ function renderReview(dialog: OperationModal, engine: Engine, plan: Plan, choice
   }
 
   if (conflicts.length) {
-    bulk.createEl("span", { text: "For all content conflicts" });
+    bulk.createSpan({ text: "For all content conflicts" });
     const actions: Array<[Choice, string]> = [["local", "Use local"], ["remote", "Use pCloud"], ["defer", "Defer"]];
     for (const [choice, title] of actions) {
       const button = bulk.createEl("button", { text: title });
@@ -226,17 +186,13 @@ function renderReview(dialog: OperationModal, engine: Engine, plan: Plan, choice
   }
   for (const step of plan.steps) {
     if (step.action === "skip") continue;
-    const row = list.createDiv();
-    row.style.overflowWrap = "anywhere";
-    row.style.padding = "0.6em 0";
-    row.style.borderBottom = "1px solid var(--background-modifier-border)";
+    const row = list.createDiv({ cls: "pcloud-clearsync-review-row" });
     row.createEl("strong", { text: step.path });
     row.createEl("p", { text: `Suggested: ${labels[step.action]}${step.conflict ? " · Conflict" : ""} — ${step.reason}` });
     row.createEl("p", { text: `Local: ${description(step.local)}` });
     row.createEl("p", { text: `pCloud: ${description(step.remote)}` });
     const field = row.createEl("label", { text: "Decision " });
-    const select = field.createEl("select");
-    select.style.maxWidth = "100%";
+    const select = field.createEl("select", { cls: "pcloud-clearsync-decision" });
     const candidates: Array<[Choice, string]> = [[ "planned", `Planned: ${labels[step.action]}`], ["defer", "Defer"]];
     if (step.local && step.remote) {
       candidates.splice(0, 1, ["local", "Use local version"], ["remote", "Use pCloud version"]);
@@ -262,17 +218,12 @@ function renderReview(dialog: OperationModal, engine: Engine, plan: Plan, choice
       && Math.max(step.local.size, step.remote.size) <= 64 * 1024) {
       const compare = row.createEl("button", { text: "Compare text" });
       controls.push(compare);
-      const diff = row.createEl("div", {
+      const diff = row.createDiv({
+        cls: "pcloud-clearsync-diff",
         attr: { role: "region", "aria-label": "Local and pCloud text comparison" },
       });
       diff.hidden = true;
       diff.tabIndex = 0;
-      diff.style.maxHeight = "36vh";
-      diff.style.overflow = "auto";
-      diff.style.margin = "0.6em 0";
-      diff.style.border = "1px solid var(--background-modifier-border)";
-      diff.style.borderRadius = "var(--radius-s)";
-      diff.style.backgroundColor = "var(--background-secondary)";
       compare.onclick = () => {
         if (busy || finished) return;
         if (!diff.hidden) {
@@ -375,9 +326,7 @@ export async function showHistory(app: App, archive: Archive, signal: AbortSigna
   const modal = new OperationModal(app, signal, dialog => {
     dialog.titleEl.setText("Sync history");
     const status = dialog.contentEl.createEl("p", { text: "Loading history…" });
-    const list = dialog.contentEl.createDiv();
-    list.style.maxHeight = "55vh";
-    list.style.overflowY = "auto";
+    const list = dialog.contentEl.createDiv({ cls: "pcloud-clearsync-history-list" });
     const more = dialog.contentEl.createEl("button", { text: "Show more" });
     more.hidden = true;
     dialog.contentEl.createEl("button", { text: "Close" }).onclick = () => dialog.close();
@@ -391,8 +340,7 @@ export async function showHistory(app: App, archive: Archive, signal: AbortSigna
           more.disabled = true;
           for (const entry of entries.slice(offset, offset + 50)) {
             if (!dialog.active) return;
-            const row = list.createDiv();
-            row.style.overflowWrap = "anywhere";
+            const row = list.createDiv({ cls: "pcloud-clearsync-history-row" });
             row.createEl("strong", { text: entry.path });
             row.createEl("p", { text: `${new Date(entry.time).toLocaleString()} · ${entry.outcome} — ${entry.reason}` });
             if (!entry.backup) continue;
@@ -405,9 +353,8 @@ export async function showHistory(app: App, archive: Archive, signal: AbortSigna
             row.createEl("p", { text: `Backup ${id}` });
             if (/\.(?:md|txt)$/i.test(entry.path)) {
               const preview = row.createEl("button", { text: "View saved text" });
-              const text = row.createEl("pre");
+              const text = row.createEl("pre", { cls: "pcloud-clearsync-history-preview" });
               text.hidden = true;
-              text.style.whiteSpace = "pre-wrap";
               preview.onclick = () => {
                 if (more.disabled) return;
                 if (!text.hidden) {

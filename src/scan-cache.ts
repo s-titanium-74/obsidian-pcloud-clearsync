@@ -1,3 +1,4 @@
+import { isList, isRecord } from "./validation";
 import type { App } from "obsidian";
 import { excluded, registerPath, version } from "./paths";
 import type { ScanCache, Snapshot } from "./types";
@@ -32,8 +33,8 @@ function validLocalKey(key: string, size: number, mtime: number | null): boolean
 }
 
 function validRemoteKey(key: string, size: number, mtime: number | null): boolean {
-  const fields = JSON.parse(key);
-  if (!Array.isArray(fields) || fields.length !== 5 || JSON.stringify(fields) !== key) return false;
+  const fields: unknown = JSON.parse(key);
+  if (!isList(fields) || fields.length !== 5 || JSON.stringify(fields) !== key) return false;
   const [file, parent, bytes, modified, hash] = fields;
   if (!validId(file) || !validId(parent) || bytes !== size || typeof modified !== "string" ||
       typeof hash !== "string" || !/^(?:0|[1-9]\d{0,19})$/.test(hash) || BigInt(hash) > 18446744073709551615n) return false;
@@ -42,7 +43,7 @@ function validRemoteKey(key: string, size: number, mtime: number | null): boolea
 }
 
 function validateRow(row: unknown, remote: boolean, paths: Snapshot): row is Row {
-  if (!Array.isArray(row) || row.length !== 5) return false;
+  if (!isList(row) || row.length !== 5) return false;
   const [path, key, hash, size, mtime] = row;
   if (typeof path !== "string" || excluded(path) || typeof key !== "string" ||
       typeof hash !== "string" || !hashPattern.test(hash) || !validId(size) ||
@@ -56,7 +57,7 @@ function validateRow(row: unknown, remote: boolean, paths: Snapshot): row is Row
 }
 
 function decode(rows: unknown, remote: boolean): ScanCache {
-  if (!Array.isArray(rows)) throw new Error("Invalid scan cache rows.");
+  if (!isList(rows)) throw new Error("Invalid scan cache rows.");
   const cache: ScanCache = new Map();
   const paths: Snapshot = new Map();
   for (const row of rows) {
@@ -72,15 +73,15 @@ export async function loadScans(app: App, scope: string): Promise<ScanMaps> {
     if (!validScope(scope)) return empty(scope);
     const encoder = new TextEncoder();
     const generation = generations.get(app);
-    const stored = app.loadLocalStorage(slot);
-    if (!stored || typeof stored.payload !== "string" || stored.payload.length > maxBytes ||
+    const stored: unknown = app.loadLocalStorage(slot);
+    if (!isRecord(stored) || typeof stored.payload !== "string" || stored.payload.length > maxBytes ||
         typeof stored.sha256 !== "string" || !hashPattern.test(stored.sha256)) return empty(scope);
     const { payload: serialized, sha256 } = stored;
     const bytes = encoder.encode(serialized);
     if (bytes.length > maxBytes || (await version(bytes, null)).hash !== sha256 ||
         generations.get(app) !== generation) return empty(scope);
-    const payload = JSON.parse(serialized);
-    if (!payload || payload.schema !== schema || payload.scope !== scope) return empty(scope);
+    const payload: unknown = JSON.parse(serialized);
+    if (!isRecord(payload) || payload.schema !== schema || payload.scope !== scope) return empty(scope);
     return { scope, local: decode(payload.local, false), remote: decode(payload.remote, true) };
   } catch {
     // This cache is optional. Corruption, unavailable storage or crypto failures
@@ -122,8 +123,8 @@ export async function saveScans(app: App, maps: ScanMaps, signal?: AbortSignal):
     const payload = JSON.stringify({ schema, scope: maps.scope, remote, local });
     const sha256 = (await version(encoder.encode(payload), null)).hash;
     if (!current()) return;
-    const previous = app.loadLocalStorage(slot);
-    if (previous?.payload !== payload || previous.sha256 !== sha256) {
+    const previous: unknown = app.loadLocalStorage(slot);
+    if (!isRecord(previous) || previous.payload !== payload || previous.sha256 !== sha256) {
       app.saveLocalStorage(slot, { payload, sha256 });
     }
   } catch {

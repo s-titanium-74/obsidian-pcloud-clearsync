@@ -28,17 +28,12 @@ export class ReviewAlerts {
     const content = doc.createDocumentFragment();
     const title = doc.createElement("strong");
     title.textContent = titles[kind];
-    const color = kind === "error" ? "var(--text-error)" :
-      kind === "conflict" ? "var(--text-warning)" : "var(--text-normal)";
-    title.style.color = color;
+    title.className = "pcloud-clearsync-alert-title";
     const description = doc.createElement("div");
-    description.style.whiteSpace = "pre-line";
+    description.className = "pcloud-clearsync-alert-description";
     description.textContent = message;
     const actions = doc.createElement("div");
-    actions.style.display = "flex";
-    actions.style.flexWrap = "wrap";
-    actions.style.gap = "0.4em";
-    actions.style.marginTop = "0.6em";
+    actions.className = "pcloud-clearsync-actions";
     const review = doc.createElement("button");
     review.type = "button";
     review.textContent = "Review changes";
@@ -49,8 +44,7 @@ export class ReviewAlerts {
     content.append(title, description, actions);
     const notice = new Notice(content, 0);
     const container = notice.containerEl;
-    container.style.borderInlineStart = "4px solid " + (kind === "pending" ? "var(--interactive-accent)" : color);
-    container.style.cursor = "pointer";
+    container.addClass("pcloud-clearsync-alert", `pcloud-clearsync-alert-${kind}`);
     container.tabIndex = 0;
     container.setAttribute("role", "group");
     container.setAttribute("aria-label", titles[kind]);

@@ -115,7 +115,11 @@ export default class ClearSyncPlugin extends Plugin {
 
   async onload() {
     const life = this.lifetime = new AbortController();
-    this.prefs = preferences(await this.loadData());
+    if (Platform.isIosApp) {
+      this.notify("ClearSync does not support iOS. Sync is disabled.");
+      return;
+    }
+    this.prefs = preferences(await this.loadData() as Partial<Preferences> | null);
     if (life.signal.aborted) return;
     this.auth = new Auth(this.app);
     this.tab = new ClearSyncSettingTab(this.app, this);
@@ -149,12 +153,14 @@ export default class ClearSyncPlugin extends Plugin {
     const command = (id: string, name: string, run: () => void) =>
       this.addCommand({ id, name, callback: () => { if (!life.signal.aborted) run(); } });
     command("show-status", "Show status", showStatus);
-    command("sync", "Sync", () => this.sync());
-    command("clear-scan-cache", "Clear scan cache", () => this.run("Clearing scan cache", async () => {
-      this.resetScans();
-      this.notify("The next sync will recheck all file contents.");
-    }));
-    command("history", "History and recovery", () => this.sync(true));
+    command("sync", "Sync", () => { void this.sync(); });
+    command("clear-scan-cache", "Clear scan cache", () => {
+      void this.run("Clearing scan cache", async () => {
+        this.resetScans();
+        this.notify("The next sync will recheck all file contents.");
+      });
+    });
+    command("history", "History and recovery", () => { void this.sync(true); });
     command("cancel", "Cancel current operation", () => this.cancel());
     this.configureTriggers();
   }

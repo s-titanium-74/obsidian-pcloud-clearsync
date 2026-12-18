@@ -6,12 +6,13 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
 function setup() {
   const nodes = [];
   class Element {
-    style = {};
+    addClass(...classes) { this.classes = classes; }
     createEl(tag, {text} = {}) {
       const node = Object.assign(new Element(), {tag, text});
       nodes.push(node);
       return node;
     }
+    createSpan(options) { return this.createEl("span", options); }
     createDiv() { return this.createEl("div"); }
     setText(text) { this.text = text; }
     empty() { this.text = ""; }
