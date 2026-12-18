@@ -1,13 +1,25 @@
 import { FileSystemAdapter, Platform, type App, type DataAdapter } from "obsidian";
-import type { Snapshot, Store, Version } from "./types";
+import type { Snapshot, Store, Version, CacheEntry, ScanCache } from "./types";
 import { checkSignal, excluded, registerPath, same, validatePath, version } from "./paths";
 import type { SyncStatus } from "./status";
 import { SafeError } from "./errors";
 
+type NativeStat = {
+    isSymbolicLink(): boolean;
+    isFile(): boolean;
+    isDirectory(): boolean;
+    dev: bigint;
+    ino: bigint;
+    size: bigint;
+    mtimeNs: bigint;
+    ctimeNs: bigint;
+};
+type Metadata = { size: number; mtime: number; key?: string };
+
 // Obsidian exposes a Node-backed adapter only on desktop.
 declare const require: (name: string) => {
     promises: {
-        lstat(path: string): Promise<{ isSymbolicLink(): boolean }>;
+        lstat(path: string, options?: { bigint: true }): Promise<NativeStat>;
         rename(source: string, target: string): Promise<void>;
     };
 };
@@ -15,7 +27,8 @@ declare const require: (name: string) => {
 export class Local implements Store {
     private readonly adapter: DataAdapter;
 
-    constructor(private readonly app: App, private readonly status?: SyncStatus) {
+    constructor(private readonly app: App, private readonly status?: SyncStatus,
+        private readonly cache?: ScanCache) {
         this.adapter = app.vault.adapter;
     }
 
@@ -30,17 +43,64 @@ export class Local implements Store {
         if (this.excludes(path)) throw new SafeError("Excluded file path encountered.");
     }
 
-    private async rejectLink(path: string): Promise<void> {
+    private async nativeStat(path: string): Promise<NativeStat | undefined> {
         const desktop = this.adapter as DataAdapter & { getBasePath?: () => string };
         if (!Platform.isDesktop || !desktop.getBasePath) return;
         const nodeRequire = require;
         const fs = nodeRequire("fs").promises;
-        const stat = await fs.lstat(desktop.getBasePath() + "/" + path);
+        const stat = await fs.lstat(desktop.getBasePath() + "/" + path, { bigint: true });
         if (stat.isSymbolicLink()) throw new SafeError("Symbolic links are unsupported for sync.");
+        return stat;
+    }
+
+    private async rejectLink(path: string): Promise<void> {
+        await this.nativeStat(path);
+    }
+
+    private async scanMetadata(path: string): Promise<Metadata> {
+        const adapterStat = await this.adapter.stat(path);
+        if (!adapterStat || adapterStat.type !== "file") throw new SafeError("Local file changed during scan.");
+        const stat = await this.nativeStat(path);
+        if (stat && (!stat.isFile() || Number(stat.size) !== adapterStat.size)) {
+            throw new SafeError("Local file changed during scan.");
+        }
+        let key: string | undefined;
+        // Adapter mtime and size alone can miss edits with restored timestamps. Require a
+        // native file identity and a high-resolution change time, falling back on hashing
+        // where the platform/filesystem exposes incomplete or coarse metadata.
+        if (stat && typeof stat.ino === "bigint" && stat.ino > 0n
+            && typeof stat.dev === "bigint" && stat.dev > 0n
+            && typeof stat.mtimeNs === "bigint" && stat.mtimeNs > 0n
+            && typeof stat.ctimeNs === "bigint" && stat.ctimeNs > 0n
+            && stat.ctimeNs % 1000000n !== 0n
+            && Number.isFinite(adapterStat.mtime) && adapterStat.mtime > 0) {
+            key = [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs, adapterStat.mtime].join(":");
+        }
+        return { size: adapterStat.size, mtime: adapterStat.mtime, key };
+    }
+
+    private async scanFile(path: string, signal: AbortSignal): Promise<CacheEntry | { version: Version; key?: undefined }> {
+        checkSignal(signal);
+        const before = await this.scanMetadata(path);
+        const cached = this.cache?.get(path);
+        if (before.key && cached?.key === before.key) {
+            checkSignal(signal);
+            return { key: before.key, version: { ...cached.version } };
+        }
+        const data = new Uint8Array(await this.adapter.readBinary(path));
+        const after = await this.scanMetadata(path);
+        if (before.mtime !== after.mtime || before.size !== after.size || after.size !== data.length
+            || before.key !== after.key) {
+            throw new SafeError("Local file changed during read.");
+        }
+        const current = await version(data, after.mtime);
+        checkSignal(signal);
+        return { version: current, key: after.key };
     }
 
     async scan(signal: AbortSignal): Promise<Snapshot> {
         const result: Snapshot = new Map();
+        const nextCache = new Map<string, CacheEntry>();
         if ((await this.adapter.stat(""))?.type !== "folder") {
             throw new SafeError("Unable to verify the vault root.");
         }
@@ -55,21 +115,41 @@ export class Local implements Store {
                 }
                 validatePath(path);
             }
-            for (const path of listed.files) {
-                if (this.excludes(path)) continue;
-                registerPath(result, path, false);
-                const file = await this.readFile(path, signal);
-                if (!file) throw new SafeError("Local file changed during scan.");
-                result.set(path, await version(file.data, file.mtime));
+            const files = listed.files.filter(path => !this.excludes(path));
+            const folders = listed.folders.filter(path => !this.excludes(path));
+            for (const path of files) registerPath(result, path, false);
+            for (const path of folders) registerPath(result, path, true);
+            // A listing validates names and collisions once for all its direct children.
+            // Read in bounded batches, waiting for all outstanding reads even after an error.
+            for (let index = 0; index < files.length; index += 4) {
+                const batch = files.slice(index, index + 4);
+                const reads = await Promise.allSettled(batch.map(path => this.scanFile(path, signal)));
+                for (let offset = 0; offset < reads.length; offset++) {
+                    const read = reads[offset];
+                    if (read.status === "rejected") throw read.reason;
+                    const entry = read.value;
+                    result.set(batch[offset], entry.version);
+                    if (this.cache && entry.key) nextCache.set(batch[offset], { key: entry.key, version: { ...entry.version } });
+                }
             }
-            for (const path of listed.folders) {
-                if (this.excludes(path)) continue;
-                registerPath(result, path, true);
-                await this.rejectLink(path);
+            for (const path of folders) {
+                const before = await this.nativeStat(path);
+                if (before && !before.isDirectory()) throw new SafeError("Local folder changed during scan.");
                 await visit(path);
+                const after = await this.nativeStat(path);
+                if (before && (!after || !after.isDirectory() || before.dev !== after.dev
+                    || before.ino !== after.ino || before.mtimeNs !== after.mtimeNs
+                    || before.ctimeNs !== after.ctimeNs)) {
+                    throw new SafeError("Local folder changed during scan.");
+                }
             }
         };
         await visit("");
+        checkSignal(signal);
+        if (this.cache) {
+            this.cache.clear();
+            for (const [path, entry] of nextCache) this.cache.set(path, entry);
+        }
         return result;
     }
 

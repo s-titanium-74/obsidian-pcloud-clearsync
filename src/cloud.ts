@@ -1,6 +1,6 @@
 import { getContent, post, postContentLink, request, ApiError, type NativeDownload } from "./api";
-import { excluded, registerPath, same, validatePath, version } from "./paths";
-import type { Root, Session, Snapshot, Store, Version } from "./types";
+import { checkSignal, excluded, registerPath, same, validatePath, version } from "./paths";
+import type { Root, Session, Snapshot, Store, Version, ScanCache } from "./types";
 
 interface Entry {
   name: string;
@@ -10,7 +10,7 @@ interface Entry {
   parentfolderid?: number;
   size?: number;
   modified?: string;
-  hash?: number;
+  hash?: string;
   contents?: Entry[];
   isdeleted?: boolean;
   deletedfileid?: string | number;
@@ -37,13 +37,24 @@ function mtime(entry: Entry): number | null {
 function equalEntry(before: Entry, after: Entry): boolean {
   return before.fileid === after.fileid && before.parentfolderid === after.parentfolderid &&
     before.name === after.name && before.size === after.size &&
-    before.hash === after.hash && before.modified === after.modified && after.isfolder === false;
+    before.hash === after.hash && before.modified === after.modified && after.isfolder === false && !after.isdeleted;
 }
+
+function cacheKey(entry: Entry): string | null {
+  if (typeof entry.hash !== "string" || !/^(?:0|[1-9]\d{0,19})$/.test(entry.hash) ||
+      BigInt(entry.hash) > 18446744073709551615n || typeof entry.modified !== "string" ||
+      mtime(entry) === null) return null;
+  return JSON.stringify([entry.fileid, entry.parentfolderid, entry.size, entry.modified, entry.hash]);
+}
+
+const parallelDownloads = 3;
+const parallelBytes = 24 * 1024 * 1024;
 
 export class Cloud implements Store {
   constructor(private readonly session: Session, private readonly root: Root,
     private readonly omit: (path: string) => boolean = excluded,
-    private readonly nativeDownload?: NativeDownload) {
+    private readonly nativeDownload?: NativeDownload,
+    private readonly cache: ScanCache = new Map()) {
     if (!validId(root.id)) throw new ApiError("Invalid sync root ID.");
   }
 
@@ -122,8 +133,12 @@ export class Cloud implements Store {
 
   async scan(signal: AbortSignal): Promise<Snapshot> {
     const snapshot: Snapshot = new Map();
+    const versions: Snapshot = new Map();
+    const nextCache: ScanCache = new Map();
     const folders = new Set<number>();
+    const pending: { path: string; entry: Entry; key: string | null }[] = [];
     const walk = async (id: number, prefix: string): Promise<void> => {
+      checkSignal(signal);
       if (folders.has(id)) throw new ApiError("Repeated pCloud folder identity.");
       folders.add(id);
       for (const entry of await this.list(id, signal)) {
@@ -131,11 +146,62 @@ export class Cloud implements Store {
         if (excluded(path) || this.omit(path)) continue;
         registerPath(snapshot, path, entry.isfolder);
         if (entry.isfolder) await walk(entry.folderid!, path + "/");
-        else snapshot.set(path, await version(await this.download(entry, signal), mtime(entry)));
+        else pending.push({ path, entry, key: cacheKey(entry) });
       }
     };
-    await walk(this.root.id, "");
-    return snapshot;
+    try {
+      await walk(this.root.id, "");
+      let batch: typeof pending = [];
+      let bytes = 0;
+      const flush = async () => {
+        checkSignal(signal);
+        const controller = new AbortController();
+        const cancel = () => controller.abort();
+        signal.addEventListener("abort", cancel, { once: true });
+        const tasks = batch.map(async ({ path, entry, key }) => {
+          const result = await version(await this.download(entry, controller.signal), mtime(entry));
+          checkSignal(controller.signal);
+          // Publish only after every read, listing and stat succeeds.
+          if (key !== null) nextCache.set(path, { key, version: result });
+          versions.set(path, result);
+        });
+        try {
+          await Promise.all(tasks);
+        } catch (error) {
+          controller.abort();
+          await Promise.allSettled(tasks);
+          throw error;
+        } finally {
+          signal.removeEventListener("abort", cancel);
+        }
+        batch = [];
+        bytes = 0;
+      };
+      for (const file of pending) {
+        const cached = this.cache.get(file.path);
+        if (file.key !== null && cached?.key === file.key) {
+          versions.set(file.path, cached.version);
+          nextCache.set(file.path, cached);
+          continue;
+        }
+        // Large files run alone. Digests and downloads hold complete buffers.
+        if (batch.length && (batch.length === parallelDownloads || bytes + file.entry.size! > parallelBytes)) {
+          await flush();
+        }
+        batch.push(file);
+        bytes += file.entry.size!;
+      }
+      if (batch.length) await flush();
+      checkSignal(signal);
+      // Retain listing order even when downloads finish out of order.
+      for (const { path } of pending) snapshot.set(path, { ...versions.get(path)! });
+      this.cache.clear();
+      for (const [path, cached] of nextCache) this.cache.set(path, cached);
+      return snapshot;
+    } catch (error) {
+      this.cache.clear();
+      throw error;
+    }
   }
 
   private find(entries: Entry[], name: string): Entry | undefined {

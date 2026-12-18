@@ -284,3 +284,166 @@ test("native download discards cancellation and timeout results without inspecti
     status: 200, json: { result: 7010, error: "secret provider message" },
   }), {}, signal()), /getfilelink failed \(HTTP 200, pCloud result 7010\)/);
 });
+
+test("remote scan reuses only verified exact hash metadata and bypasses cache for reads", async t => {
+  const oldFetch = global.fetch;
+  t.after(() => { global.fetch = oldFetch; });
+  const cache = new Map();
+  const cloud = new Cloud(session, { id: 7, path: "/root" }, undefined, undefined, cache);
+  let hash = "18446744073709551614";
+  let statHash;
+  let data = "abc";
+  let downloads = 0;
+  let exists = true;
+  let modified = "Tue, 01 Dec 2026 12:00:00 +0000";
+  let fileid = 19;
+  const entry = value => JSON.stringify({ name: "note.md", fileid, parentfolderid: 7,
+    size: 3, isfolder: false, modified }).replace(/}$/, value === undefined ? "}" : ',"hash":' + value + "}");
+  global.fetch = async href => {
+    const url = new URL(href);
+    if (url.pathname === "/listfolder") return new Response('{"result":0,"metadata":{"folderid":7,"isfolder":true,"contents":[' +
+      (exists ? entry(hash) : "") + ']}}');
+    if (url.pathname === "/stat") return new Response('{"result":0,"metadata":' + entry(statHash ?? hash) + '}');
+    if (url.pathname === "/getfilelink") return json({ hosts: ["c123.pcloud.com"], path: "/file" });
+    downloads++;
+    return new Response(data);
+  };
+  const original = await cloud.scan(signal());
+  assert.equal(downloads, 1);
+  assert.deepEqual(await new Cloud(session, { id: 7, path: "/root" }, undefined, undefined, cache).scan(signal()), original);
+  assert.equal(downloads, 1);
+  await cloud.read("note.md", signal());
+  assert.equal(downloads, 2);
+  hash = "18446744073709551615"; // adjacent uint64 values round to the same Number
+  data = "xyz";
+  assert.notEqual((await cloud.scan(signal())).get("note.md").hash, original.get("note.md").hash);
+  assert.equal(downloads, 3);
+  statHash = "18446744073709551614";
+  fileid++;
+  await assert.rejects(cloud.scan(signal()), /changed during download/);
+  assert.equal(cache.size, 0);
+  statHash = undefined;
+  await cloud.scan(signal());
+  assert.equal(downloads, 5);
+  modified = "invalid";
+  await cloud.scan(signal());
+  await cloud.scan(signal());
+  assert.equal(downloads, 7);
+  assert.equal(cache.size, 0);
+  modified = "Tue, 01 Dec 2026 12:00:00 +0000";
+  for (const invalid of [undefined, '18446744073709551616', '1.5', 'null']) {
+    hash = invalid;
+    await cloud.scan(signal());
+    await cloud.scan(signal());
+    assert.equal(cache.size, 0);
+  }
+  assert.equal(downloads, 15);
+  hash = "5";
+  await cloud.scan(signal());
+  assert.equal(cache.size, 1);
+  exists = false;
+  assert.equal((await cloud.scan(signal())).size, 0);
+  assert.equal(cache.size, 0);
+  exists = true;
+  await cloud.scan(signal());
+  assert.equal(downloads, 17);
+});
+
+test("hash parsing consumes complete string tokens, including escaped property names", async t => {
+  const oldFetch = global.fetch;
+  t.after(() => { global.fetch = oldFetch; });
+  const { post } = load("api");
+  const name = 'escape "hash":18446744073709551612 and \\test';
+  global.fetch = async () => new Response('{"result":0,"metadata":{"name":' + JSON.stringify(name) +
+    ',"ha\\u0073h":18446744073709551615}}');
+  const { metadata } = await post("US", "stat", {}, signal());
+  assert.equal(metadata.name, name);
+  assert.equal(metadata.hash, "18446744073709551615");
+  global.fetch = async () => new Response('{"result":0,"metadata":{"hash":1,"ha\\u0073h":2}}');
+  await assert.rejects(post("US", "stat", {}, signal()), /Ambiguous pCloud metadata/);
+});
+
+test("remote scan bounds concurrent downloads and discards aborted batches", async t => {
+  const oldFetch = global.fetch;
+  t.after(() => { global.fetch = oldFetch; });
+  const cache = new Map();
+  const cloud = new Cloud(session, { id: 7, path: "/root" }, undefined, undefined, cache);
+  const entries = Array.from({ length: 8 }, (_, index) => ({
+    name: `note${index}.md`, fileid: index, parentfolderid: 7, isfolder: false, size: 3, hash: index,
+    modified: "Tue, 01 Dec 2026 12:00:00 +0000",
+  }));
+  let active = 0;
+  let peak = 0;
+  let downloads = 0;
+  let controller;
+  let fail = false;
+  global.fetch = async (href, options) => {
+    const url = new URL(href);
+    if (url.pathname === "/listfolder") return json({ metadata: { folderid: 7, isfolder: true, contents: entries } });
+    if (url.pathname === "/stat") return json({ metadata: entries[Number(options.body.get("fileid"))] });
+    if (url.pathname === "/getfilelink") return json({ hosts: ["c123.pcloud.com"], path: "/" + options.body.get("fileid") });
+    downloads++;
+    active++;
+    peak = Math.max(active, peak);
+    try {
+      await new Promise(resolve => setTimeout(resolve, 5));
+      if (controller) controller.abort();
+      if (fail) throw new Error("transport");
+      return new Response("abc");
+    } finally { active--; }
+  };
+  assert.equal((await cloud.scan(signal())).size, entries.length);
+  assert.equal(downloads, entries.length);
+  assert.equal(peak, 3);
+  assert.equal(cache.size, entries.length);
+  await cloud.scan(signal());
+  assert.equal(downloads, entries.length);
+  for (const entry of entries) entry.hash += 100;
+  fail = true;
+  await assert.rejects(cloud.scan(signal()), /transport or response failed/);
+  assert.equal(active, 0);
+  assert.equal(cache.size, 0);
+  assert.equal(downloads, entries.length + 3);
+  fail = false;
+  controller = new AbortController();
+  await assert.rejects(cloud.scan(controller.signal), /cancelled/);
+  assert.equal(active, 0);
+  assert.equal(cache.size, 0);
+  assert.equal(downloads, entries.length + 6);
+  controller = undefined;
+  await cloud.scan(signal());
+  assert.equal(cache.size, entries.length);
+});
+
+test("remote scan limits simultaneous buffers and runs oversized files alone", async t => {
+  const oldFetch = global.fetch;
+  t.after(() => { global.fetch = oldFetch; });
+  const cloud = new Cloud(session, { id: 7, path: "/root" });
+  const mib = 1024 * 1024;
+  const entries = [12, 12, 1, 25, 1].map((size, index) => ({
+    name: `file${index}`, fileid: index, parentfolderid: 7, isfolder: false, size: size * mib,
+  }));
+  let activeBytes = 0;
+  let activeCount = 0;
+  let peak = 0;
+  global.fetch = async (href, options) => {
+    const url = new URL(href);
+    if (url.pathname === "/listfolder") return json({ metadata: { folderid: 7, isfolder: true, contents: entries } });
+    if (url.pathname === "/stat") return json({ metadata: entries[Number(options.body.get("fileid"))] });
+    if (url.pathname === "/getfilelink") return json({ hosts: ["c123.pcloud.com"], path: "/" + options.body.get("fileid") });
+    const size = entries[Number(url.pathname.slice(1))].size;
+    activeBytes += size;
+    activeCount++;
+    peak = Math.max(peak, activeCount);
+    assert.ok(activeBytes <= 24 * mib || activeCount === 1);
+    try {
+      await new Promise(resolve => setTimeout(resolve, 5));
+      return new Response(new Uint8Array(size));
+    } finally {
+      activeBytes -= size;
+      activeCount--;
+    }
+  };
+  assert.equal((await cloud.scan(signal())).size, entries.length);
+  assert.equal(peak, 2);
+});

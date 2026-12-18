@@ -87,10 +87,15 @@ test("retention keeps the cutoff boundary and preserves history after expiry", a
     try {
         const id = await archive.backup("note.md", new Uint8Array([1]), "delete");
         Date.now = () => creation + 30*86400000;
+        const records = archive.records.bind(archive);
+        let historyReads = 0;
+        archive.records = files => { historyReads++; return records(files); };
         await archive.prune(30);
+        assert.equal(historyReads, 0);
         assert.equal(await archive.available(id), true);
         Date.now = () => creation + 30*86400000 + 1;
         await archive.prune(30);
+        assert.equal(historyReads, 1);
         assert.equal(await archive.available(id), false);
         assert.equal((await archive.history())[0].backup, id);
     } finally { Date.now = actualNow; }

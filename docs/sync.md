@@ -2,7 +2,7 @@
 
 The preview reads both trees and the last reconciled state scoped to the account, region and selected pCloud folder. It lists proposed changes and their reasons and counts unchanged files. Markdown notes and attachments are treated as binary content. Hidden path segments, including the default Obsidian configuration directory and staging files, and the vault's configured settings directory are excluded. Non-portable paths, case or Unicode aliases and file/folder collisions stop the plan. Scan failures are errors.
 
-Each entry uses a SHA-256 content hash, a byte count and an optional modification timestamp in milliseconds. Hashes distinguish equal content independently of clock differences. Local scans read complete files and remote scans download complete files, so the preview requires bandwidth and time proportional to the remote file contents. Files are held in memory individually during hashing and transfers. pCloud exposes modification times at second-level precision, so timestamps within the same second are treated as equal for conflict resolution.
+Each entry uses a SHA-256 content hash, a byte count and an optional modification timestamp in milliseconds. Hashes distinguish equal content independently of clock differences. Scans [reuse verified hashes](performance.md) when reliable metadata matches. Cache misses require complete file reads. Each batch can hold several files in memory. pCloud exposes modification times at second-level precision, so timestamps within the same second are treated as equal for conflict resolution.
 
 - On first sync, files present on one side are copied to the other. Differences at a shared path are conflicts.
 - After sync, an edit on one side is propagated when the other side still matches the recorded content.
