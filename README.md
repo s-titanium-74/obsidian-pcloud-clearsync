@@ -1,21 +1,21 @@
 # ClearSync for pCloud
 
-ClearSync is an experimental manual, bidirectional sync plugin for Obsidian. It previews changes between a vault and an existing pCloud folder, records decisions and makes local recovery copies before replacement or deletion.
+ClearSync is an experimental bidirectional sync plugin for Obsidian. It previews changes between a vault and an existing pCloud folder, records decisions and makes local recovery copies before replacement or deletion.
 
-**Use only disposable test vaults and test accounts.** Windows and Android device validation, provider polling guarantees and production permissions are pending. No public release is available. The minimum target is Obsidian 1.11.5. Automatic sync and community-directory submission are outside this preview.
+**Use only disposable test vaults and test accounts.** Windows and Android device validation, provider polling guarantees and production permissions are pending. No public release is available. The minimum target is Obsidian 1.11.5. Community-directory submission is outside this preview.
 
 ## Try the preview
 
 1. Follow the [installation guide](docs/manual-install.md) to install a configured build. A source build without a public app key cannot connect.
 2. Open **Settings → ClearSync for pCloud → Connect**. Review the browser consent screen, approve access and return to Obsidian.
 3. Select **Choose** and open an existing disposable folder. Check the path and ID before selecting **Use this folder**. The whole eligible vault participates. Switching folders keeps the previous folder's history separate.
-4. Run **ClearSync for pCloud: Sync**. Review uploads, downloads, conflicts and deletions before choosing **Apply plan**. Closing the preview cancels it. Changes already applied remain in place.
+4. Select an [application mode](docs/modes.md) before running **ClearSync for pCloud: Sync**. New setups apply non-conflicting changes immediately, including deletions. Existing settings retain manual review. Choose **Manual review** to preview everything before applying. Optional automatic triggers start disabled. Closing a review leaves completed changes in place.
 5. Check **History and recovery**. View small text backups or restore a separate copy. Disconnect clears local credentials. Revoke access separately in pCloud.
 
 ## What sync does
 
-- A first sync copies files unique to either side. Subsequent runs use content hashes and the last successful state. A deletion propagates when the survivor is unchanged. An edit wins over a simultaneous deletion.
-- For conflicting edits the newer modification time wins. Equal or unknown times favor pCloud unless **Prefer this device** is enabled.
+- A first sync copies files unique to either side. Subsequent runs use content hashes and the last successful state. A deletion propagates when the survivor is unchanged. An edit takes precedence over a simultaneous deletion when resolving automatically.
+- Review conflicts individually or in bulk. Choose the device or pCloud version, compare small text files or defer. Automatic policies can prefer a side or use the newer or older modification time. Time-based policies defer ties and unknown times.
 - Hidden paths and the vault configuration directory are excluded. All other eligible files, including attachments, participate. Use a dedicated vault. Avoid symbolic links and concurrent syncs on multiple devices.
 - Every preview downloads remote file contents for hashing. Small test trees are recommended. Failed listings and unsafe paths stop the run.
 - Large changes require extra confirmation. Backups are unencrypted local files, retained for 30 days by default with a 1 GiB limit per scope. ClearSync sends no telemetry.

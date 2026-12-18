@@ -1,8 +1,9 @@
 import { App, Modal, Notice, TFile } from "obsidian";
 import type { Archive } from "./archive";
-import type { Engine } from "./engine";
+import { requiresConfirmation, selectedAction, type Engine } from "./engine";
+import { prepare } from "./policy";
 import { safeMessage } from "./errors";
-import type { Plan, Root } from "./types";
+import type { Action, Choice, Plan, Progress, Root, SyncOptions, Version } from "./types";
 
 class OperationModal extends Modal {
   readonly controller = new AbortController();
@@ -38,72 +39,246 @@ class OperationModal extends Modal {
   }
 }
 
-function renderPlan(modal: OperationModal, plan: Plan): void {
-  const counts = new Map<string, number>();
-  for (const step of plan.steps) counts.set(step.action, (counts.get(step.action) ?? 0) + 1);
-  modal.contentEl.createEl("p", { text: [
-    `${counts.get("upload") ?? 0} uploads`, `${counts.get("download") ?? 0} downloads`,
-    `${counts.get("delete-local") ?? 0} local deletions`, `${counts.get("delete-remote") ?? 0} remote deletions`,
-    `${counts.get("skip") ?? 0} skipped`, `${plan.steps.filter(step => step.conflict).length} conflicts`
-  ].join(" · ") });
-  const list = modal.contentEl.createDiv();
-  list.style.maxHeight = "45vh";
-  list.style.overflowY = "auto";
-  const labels = { upload: "Upload", download: "Download", "delete-local": "Delete local", "delete-remote": "Delete pCloud", skip: "Skip" };
-  for (const step of plan.steps) {
-    const row = list.createDiv();
-    row.style.overflowWrap = "anywhere";
-    row.createEl("strong", { text: step.path });
-    row.createEl("p", { text: `${labels[step.action]}${step.conflict ? " · Conflict" : ""} — ${step.reason}` });
-  }
+const labels: Record<Action, string> = {
+  upload: "Upload", download: "Download", "delete-local": "Delete local",
+  "delete-remote": "Delete pCloud", skip: "Skip",
+};
+
+function description(info: Version | undefined): string {
+  if (!info) return "Absent";
+  const size = info.size < 1024 ? `${info.size} B` : info.size < 1024 * 1024
+    ? `${(info.size / 1024).toFixed(1)} KiB` : `${(info.size / (1024 * 1024)).toFixed(1)} MiB`;
+  const date = info.mtime === null || !Number.isFinite(info.mtime)
+    ? "time unavailable" : new Date(info.mtime).toLocaleString();
+  return `${size} · ${date}`;
 }
 
-export async function showSync(app: App, root: Root, engine: Engine, preferLocal: boolean,
-  days: number, signal: AbortSignal, result: (status: string) => void): Promise<void> {
+function lineDiff(local: string, remote: string): Array<{ mark: string; text: string }> | null {
+  const a = local.split("\n");
+  const b = remote.split("\n");
+  // Limit the quadratic comparison on mobile. For longer documents, show each side in full.
+  if (a.length > 400 || b.length > 400) return null;
+  const lengths = Array.from({ length: a.length + 1 }, () => new Uint16Array(b.length + 1));
+  for (let i = a.length - 1; i >= 0; i--) {
+    for (let j = b.length - 1; j >= 0; j--) {
+      lengths[i][j] = a[i] === b[j] ? 1 + lengths[i + 1][j + 1] : Math.max(lengths[i + 1][j], lengths[i][j + 1]);
+    }
+  }
+  const lines: Array<{ mark: string; text: string }> = [];
+  let i = 0, j = 0;
+  while (i < a.length || j < b.length) {
+    if (i < a.length && j < b.length && a[i] === b[j]) {
+      lines.push({ mark: " ", text: a[i++] });
+      j++;
+    } else if (j === b.length || (i < a.length && lengths[i + 1][j] >= lengths[i][j + 1])) {
+      lines.push({ mark: "-", text: a[i++] });
+    } else {
+      lines.push({ mark: "+", text: b[j++] });
+    }
+  }
+  return lines;
+}
+
+function renderReview(dialog: OperationModal, engine: Engine, plan: Plan, choices: Map<string, Choice>,
+  options: SyncOptions, status: HTMLElement, cancel: HTMLButtonElement, result: (status: string) => void,
+  progress: (p: Progress) => void): void {
+  const signal = dialog.controller.signal;
+  const controls: Array<HTMLSelectElement | HTMLButtonElement> = [];
+  const conflicts = plan.steps.filter(step => step.conflict && step.local && step.remote);
+  const summary = dialog.contentEl.createEl("p");
+  dialog.contentEl.createEl("p", { text: `Overwritten or deleted versions are backed up on this device for ${options.days} days. Restore a separate file from Sync history. Deferred conflicts remain pending for a future sync.` });
+  const bulk = dialog.contentEl.createDiv();
+  bulk.style.display = "flex";
+  bulk.style.flexWrap = "wrap";
+  bulk.style.gap = "0.4em";
+  const selectors = new Map<string, HTMLSelectElement>();
+  const list = dialog.contentEl.createDiv();
+  list.style.maxHeight = "45vh";
+  list.style.overflowY = "auto";
+  const warning = dialog.contentEl.createEl("p", { text: "This selection exceeds the large-change threshold. Review the changes and deletions before confirming." });
+  const confirmLabel = dialog.contentEl.createEl("label");
+  const confirm = confirmLabel.createEl("input", { type: "checkbox" });
+  confirmLabel.createEl("span", { text: " I confirm this large sync." });
+  const apply = dialog.contentEl.createEl("button", { text: "Apply plan" });
+  let busy = false;
+  let finished = false;
+  let large = false;
+
+  function refresh(resetConfirmation = true): void {
+    const counts = new Map<Action | "defer", number>();
+    for (const step of plan.steps) {
+      const action = selectedAction(step, choices.get(step.path) ?? "planned");
+      counts.set(action, (counts.get(action) ?? 0) + 1);
+    }
+    summary.setText([
+      `${counts.get("upload") ?? 0} uploads`, `${counts.get("download") ?? 0} downloads`,
+      `${counts.get("delete-local") ?? 0} local deletions`, `${counts.get("delete-remote") ?? 0} pCloud deletions`,
+      `${counts.get("skip") ?? 0} unchanged`, `${counts.get("defer") ?? 0} deferred`,
+      `${conflicts.length} content conflicts`,
+    ].join(" · "));
+    large = requiresConfirmation(plan, choices);
+    warning.hidden = confirmLabel.hidden = !large;
+    if (resetConfirmation) confirm.checked = false;
+    apply.disabled = busy || finished || (large && !confirm.checked);
+  }
+
+  if (conflicts.length) {
+    bulk.createEl("span", { text: "For all content conflicts" });
+    const actions: Array<[Choice, string]> = [["local", "Use local"], ["remote", "Use pCloud"], ["defer", "Defer"]];
+    for (const [choice, title] of actions) {
+      const button = bulk.createEl("button", { text: title });
+      controls.push(button);
+      button.onclick = () => {
+        if (finished || busy) return;
+        for (const step of conflicts) {
+          choices.set(step.path, choice);
+          selectors.get(step.path)!.value = choice;
+        }
+        refresh();
+      };
+    }
+  }
+  for (const step of plan.steps) {
+    if (step.action === "skip") continue;
+    const row = list.createDiv();
+    row.style.overflowWrap = "anywhere";
+    row.style.padding = "0.6em 0";
+    row.style.borderBottom = "1px solid var(--background-modifier-border)";
+    row.createEl("strong", { text: step.path });
+    row.createEl("p", { text: `Suggested: ${labels[step.action]}${step.conflict ? " · Conflict" : ""} — ${step.reason}` });
+    row.createEl("p", { text: `Local: ${description(step.local)}` });
+    row.createEl("p", { text: `pCloud: ${description(step.remote)}` });
+    const field = row.createEl("label", { text: "Decision " });
+    const select = field.createEl("select");
+    select.style.maxWidth = "100%";
+    const candidates: Array<[Choice, string]> = [[ "planned", `Planned: ${labels[step.action]}`], ["defer", "Defer"]];
+    if (step.local && step.remote) {
+      candidates.splice(0, 1, ["local", "Use local version"], ["remote", "Use pCloud version"]);
+    } else if (step.action === "delete-local") {
+      candidates.splice(1, 0, ["local", "Restore local version to pCloud"]);
+    } else if (step.action === "delete-remote") {
+      candidates.splice(1, 0, ["remote", "Restore pCloud version to local"]);
+    }
+    for (const [choice, label] of candidates) {
+      const option = select.createEl("option", { text: label });
+      option.value = choice;
+    }
+    controls.push(select);
+    const initial = choices.get(step.path) ?? "planned";
+    select.value = step.local && step.remote && initial === "planned"
+      ? (step.action === "upload" ? "local" : "remote") : initial;
+    selectors.set(step.path, select);
+    select.onchange = () => {
+      choices.set(step.path, select.value as Choice);
+      refresh();
+    };
+    if (step.local && step.remote && /\.(?:md|markdown|txt)$/i.test(step.path)
+      && Math.max(step.local.size, step.remote.size) <= 64 * 1024) {
+      const compare = row.createEl("button", { text: "Compare text" });
+      controls.push(compare);
+      const diff = row.createDiv();
+      diff.hidden = true;
+      diff.style.maxHeight = "28vh";
+      diff.style.overflowY = "auto";
+      compare.onclick = () => {
+        if (busy || finished) return;
+        if (!diff.hidden) {
+          diff.empty();
+          diff.hidden = true;
+          compare.setText("Compare text");
+          return;
+        }
+        busy = true;
+        compare.disabled = true;
+        refresh(false);
+        dialog.run(async () => {
+          try {
+            const text = await engine.compare(plan, step.path, signal);
+            if (!dialog.active) return;
+            diff.hidden = false;
+            const lines = lineDiff(text.local, text.remote);
+            if (lines) {
+              diff.createEl("p", { text: "− Local only · + pCloud only · unmarked lines match" });
+              for (const line of lines) {
+                const element = diff.createEl("div", { text: `${line.mark} ${line.text}` });
+                element.style.whiteSpace = "pre-wrap";
+                element.style.fontFamily = "var(--font-monospace)";
+                if (line.mark !== " ") element.style.backgroundColor = line.mark === "-" ? "var(--background-modifier-error)" : "var(--background-modifier-success)";
+              }
+            } else {
+              diff.createEl("p", { text: "Long text: complete versions shown below." });
+              for (const [name, contents] of [["Local", text.local], ["pCloud", text.remote]]) {
+                diff.createEl("strong", { text: name });
+                diff.createEl("pre", { text: contents }).style.whiteSpace = "pre-wrap";
+              }
+            }
+            compare.setText("Hide comparison");
+          } catch (error) {
+            if (dialog.active) status.setText(safeMessage(error));
+          } finally {
+            busy = false;
+            compare.disabled = false;
+            if (dialog.active) refresh(false);
+          }
+        });
+      };
+    }
+  }
+  confirm.onchange = () => refresh(false);
+  apply.onclick = () => {
+    if (busy || finished || apply.disabled) return;
+    finished = true;
+    controls.forEach(control => { control.disabled = true; });
+    confirm.disabled = true;
+    refresh(false);
+    dialog.run(async () => {
+      try {
+        status.setText("Applying sync plan…");
+        await engine.apply(plan, confirm.checked, options.days, signal, progress, choices);
+        const deferred = plan.steps.filter(step => choices.get(step.path) === "defer").length;
+        const message = deferred ? `Sync completed with ${deferred} deferred changes pending.` : "Sync completed.";
+        result(message);
+        if (dialog.active) status.setText(message);
+      } catch (error) {
+        const message = signal.aborted ? "Sync cancelled. Preview a new plan before retrying." : safeMessage(error);
+        result(message);
+        if (dialog.active) status.setText(message);
+      } finally {
+        if (dialog.active) cancel.setText("Close");
+      }
+    });
+  };
+  refresh();
+}
+
+export async function showSync(app: App, root: Root, engine: Engine, options: SyncOptions,
+  signal: AbortSignal, result: (status: string) => void): Promise<void> {
   const modal = new OperationModal(app, signal, dialog => {
-    dialog.titleEl.setText("Preview sync");
+    dialog.titleEl.setText("Sync");
     dialog.contentEl.createEl("p", { text: `pCloud folder: ${root.path}` });
     const status = dialog.contentEl.createEl("p", { text: "Checking both sides…" });
     const cancel = dialog.contentEl.createEl("button", { text: "Cancel" });
     cancel.onclick = () => dialog.close();
+    const progress = (p: Progress) => {
+      if (dialog.active) status.setText(`${p.done}/${p.total} · ${p.path}`);
+    };
     dialog.run(async () => {
       const operationSignal = dialog.controller.signal;
       try {
-        const plan = await engine.preview(preferLocal, operationSignal);
-        if (!dialog.active) { result("Sync cancelled."); return; }
-        status.setText("Review the planned changes before syncing.");
-        renderPlan(dialog, plan);
-        if (plan.large) dialog.contentEl.createEl("p", { text: "This sync exceeds the large-change threshold. Review all changes, especially deletions, before confirming." });
-        const confirm = plan.large ? dialog.contentEl.createEl("input", { type: "checkbox" }) : undefined;
-        if (confirm) {
-          const label = dialog.contentEl.createEl("label", { text: " I confirm this large sync." });
-          const id = `clearsync-confirm-${Date.now()}`;
-          confirm.id = id;
-          label.htmlFor = id;
+        const review = await prepare(engine, options, operationSignal, progress);
+        if (!dialog.active) {
+          result(review.plan ? review.status + " Review closed." : review.status);
+          return;
         }
-        const apply = dialog.contentEl.createEl("button", { text: "Apply plan" });
-        apply.disabled = !!confirm;
-        if (confirm) confirm.onchange = () => { apply.disabled = !confirm.checked; };
-        apply.onclick = () => {
-          apply.disabled = true;
-          if (confirm) confirm.disabled = true;
-          dialog.run(async () => {
-            try {
-              status.setText("Applying sync plan…");
-              await engine.apply(plan, !!confirm?.checked, days, operationSignal, progress => {
-                if (dialog.active) status.setText(`${progress.done}/${progress.total} · ${progress.path}`);
-              });
-              result("Sync completed.");
-              if (dialog.active) status.setText("Sync completed.");
-            } catch (error) {
-              const message = operationSignal.aborted ? "Sync cancelled. Preview a new plan before retrying." : safeMessage(error);
-              result(message);
-              if (dialog.active) status.setText(message);
-            } finally {
-              if (dialog.active) cancel.setText("Close");
-            }
-          });
-        };
+        status.setText(review.status);
+        if (!review.plan) {
+          result(review.status);
+          cancel.setText("Close");
+          return;
+        }
+        dialog.titleEl.setText("Review sync plan");
+        result(review.status);
+        renderReview(dialog, engine, review.plan, review.choices, options, status, cancel, result, progress);
       } catch (error) {
         const message = operationSignal.aborted ? "Sync cancelled." : safeMessage(error);
         result(message);

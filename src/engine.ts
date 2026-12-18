@@ -1,7 +1,7 @@
 import type { Archive } from "./archive";
 import { SafeError } from "./errors";
 import { checkSignal, excluded, same, validateCombined, validatePath, version } from "./paths";
-import type { Plan, Progress, Snapshot, Step, Store, Version } from "./types";
+import type { Action, Choice, Plan, Progress, Snapshot, Step, Store, Version } from "./types";
 
 const running = new Set<string>();
 
@@ -32,6 +32,51 @@ function planStep(path: string, local: Version | undefined, remote: Version | un
     };
 }
 
+export function selectedAction(step: Step, choice: Choice): Action | "defer" {
+    if (choice === "defer") return "defer";
+    if (choice === "planned") return step.action;
+    if (choice !== "local" && choice !== "remote") throw new SafeError("Invalid sync choice.");
+    if (step.action === "skip") return "skip";
+    if (choice === "local") {
+        if (step.local) return "upload";
+        if (step.action === "delete-remote") return step.action;
+    } else {
+        if (step.remote) return "download";
+        if (step.action === "delete-local") return step.action;
+    }
+    throw new SafeError("A missing file cannot be selected for this change.");
+}
+
+function selectedSteps(plan: Plan, choices: ReadonlyMap<string, Choice>): Step[] {
+    const paths = new Set(plan.steps.map(step => step.path));
+    for (const path of choices.keys()) {
+        if (!paths.has(path)) throw new SafeError("A sync choice does not belong to this preview.");
+    }
+    const selected: Step[] = [];
+    for (const step of plan.steps) {
+        const choice = choices.has(step.path) ? choices.get(step.path)! : "planned";
+        const action = selectedAction(step, choice);
+        if (action === "defer") continue;
+        selected.push({
+            ...step,
+            action,
+            reason: choice === "planned" || action === "skip" ? step.reason :
+                choice === "local" ? "Selected local version" : "Selected pCloud version"
+        });
+    }
+    return selected;
+}
+
+function largeChange(steps: readonly Step[], baselineSize: number): boolean {
+    const changes = steps.filter(step => step.action !== "skip").length;
+    const deletions = steps.filter(step => step.action === "delete-local" || step.action === "delete-remote").length;
+    return changes >= 20 || deletions >= 5 || (deletions >= 2 && deletions >= baselineSize / 4);
+}
+
+export function requiresConfirmation(plan: Plan, choices: ReadonlyMap<string, Choice>): boolean {
+    return largeChange(selectedSteps(plan, choices), plan.baselineSize ?? 0);
+}
+
 interface Preview {
     plan: Plan;
     baseline: Snapshot;
@@ -58,14 +103,12 @@ export class Engine {
         const paths = new Set([...baseline.keys(), ...local.keys(), ...remote.keys()]);
         const steps = Array.from(paths).sort().filter(path => !this.ignores(path))
             .map(path => planStep(path, local.get(path), remote.get(path), baseline.get(path), preferLocal));
-        const changes = steps.filter(step => step.action !== "skip").length;
-        const deletions = steps.filter(step => step.action === "delete-local" || step.action === "delete-remote").length;
         checkSignal(signal);
         return {
             baseline, preferLocal,
             plan: {
-                scope: this.archive.scope, steps,
-                large: changes >= 20 || deletions >= 5 || (deletions >= 2 && deletions >= baseline.size / 4)
+                scope: this.archive.scope, steps, baselineSize: baseline.size,
+                large: largeChange(steps, baseline.size)
             }
         };
     }
@@ -91,6 +134,28 @@ export class Engine {
             throw new SafeError("A file changed after planning. Generate a new preview.");
         }
         return data;
+    }
+
+    async compare(plan: Plan, path: string, signal: AbortSignal): Promise<{local: string; remote: string}> {
+        const preview = this.previews.get(plan);
+        if (!preview || plan.scope !== this.archive.scope) throw new SafeError("Generate a fresh sync preview.");
+        const step = preview.plan.steps.find(item => item.path === path);
+        const limit = 64 * 1024;
+        if (!step?.local || !step.remote || !/\.(md|markdown|txt)$/i.test(path) ||
+            step.local.size > limit || step.remote.size > limit) {
+            throw new SafeError("Text comparison is available for Markdown or text files up to 64 KiB present on both sides.");
+        }
+        const local = await this.checked(this.local, path, step.local, signal);
+        const remote = await this.checked(this.remote, path, step.remote, signal);
+        if (!local || !remote) throw new SafeError("A comparison source is missing.");
+        try {
+            const decoder = new TextDecoder("utf-8", { fatal: true });
+            const result = { local: decoder.decode(local), remote: decoder.decode(remote) };
+            if (result.local.includes("\0") || result.remote.includes("\0")) throw new Error();
+            return result;
+        } catch {
+            throw new SafeError("Text comparison requires valid UTF-8 text.");
+        }
     }
 
     private async execute(step: Step, baseline: Snapshot, signal: AbortSignal): Promise<void> {
@@ -140,11 +205,14 @@ export class Engine {
     }
 
     async apply(plan: Plan, confirmLarge: boolean, retentionDays: number, signal: AbortSignal,
-        progress: (p: Progress) => void): Promise<void> {
+        progress: (p: Progress) => void, choices?: ReadonlyMap<string, Choice>): Promise<void> {
         if (running.has(this.archive.scope)) throw new SafeError("A sync is already running.");
         const preview = this.previews.get(plan);
         if (!preview || plan.scope !== this.archive.scope) throw new SafeError("Generate a fresh sync preview.");
-        if (preview.plan.large && !confirmLarge) throw new SafeError("Large sync requires confirmation.");
+        const selection = new Map(choices);
+        if (requiresConfirmation(preview.plan, selection) && !confirmLarge) {
+            throw new SafeError("Large sync requires confirmation.");
+        }
         running.add(this.archive.scope);
         this.previews.delete(plan);
         try {
@@ -153,13 +221,17 @@ export class Engine {
                 || JSON.stringify([...fresh.baseline].sort()) !== JSON.stringify([...preview.baseline].sort())) {
                 throw new SafeError("The vault or pCloud changed after planning. Generate a new preview.");
             }
+            const steps = selectedSteps(fresh.plan, selection);
+            // Independent changes are completed before any selected conflicts.
+            steps.sort((a, b) => Number(a.conflict) - Number(b.conflict));
             await this.archive.prune(retentionDays);
             const baseline = new Map(fresh.baseline);
-            const total = fresh.plan.steps.length;
+            const total = steps.length;
             let done = 0;
-            for (const step of fresh.plan.steps) {
+            for (const step of steps) {
                 checkSignal(signal);
                 progress({ done, total, path: step.path });
+                checkSignal(signal);
                 await this.execute(step, baseline, signal);
                 done++;
             }

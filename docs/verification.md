@@ -15,7 +15,7 @@ Automated tests cover synthetic regional polling, late cancellation, folder sele
 | Keychain restart, vault isolation and protection at rest | Pending | Pending |
 | US and EU account access, nested root and content delivery | US app root and download passed. EU and nested roots pending | Pending |
 | First and repeated sync, conflict, deletion, backup and restore | Passed for the cases below | Pending |
-| Interrupted transfer, stale preview, large changes and recovery | Pending | Pending |
+| Interrupted transfer, stale preview, large changes and recovery | Large-deletion confirmation and recovery passed. Interruption and stale preview pending | Pending |
 | Revocation verified by rejected subsequent access | Pending | Pending |
 
 ## Windows preview run
@@ -28,7 +28,9 @@ After the desktop rename fix, a fresh preview and retry applied the newer pCloud
 
 A second run with matching modification times confirmed that the default preference selected the pCloud edit. Deleting the synced test file on pCloud then removed its unchanged device copy. The local backup matched the deleted content. The final preview again found only the two unchanged original files.
 
-Full application restart, independent accounts, revocation and the alternative device preference remain pending.
+A later Windows run confirmed that the existing configuration migrated to manual review with all triggers off. With automatic non-conflicts enabled, an independent note was copied while a two-sided conflict remained pending. The review displayed both text versions. Selecting the device version updated pCloud, and a second conflict resolved automatically with the pCloud policy. The losing content from both operations was verified in history. Removing the two test files required large-deletion confirmation. A fresh preview showed two unchanged original files and no pending changes.
+
+Full application restart, independent accounts, revocation, optional trigger timing and automatic time-based policies remain pending on devices.
 
 ## Authorization and release decisions
 
@@ -40,12 +42,12 @@ Full application restart, independent accounts, revocation and the alternative d
 
 ## Device checklist
 
-1. Install the [test package](manual-install.md). Record the commit, OS, Obsidian and browser versions and account region. Use a separate empty test vault per device and a distinct disposable folder per run. Disable other sync tools. Never run both devices against the same folder simultaneously.
+1. Install the [test package](manual-install.md). Select **Manual review** before testing previews. Record the commit, OS, Obsidian and browser versions and account region. Use a separate empty test vault per device and a distinct disposable folder per run. Disable other sync tools. Never run both devices against the same folder simultaneously.
 2. Try **Connect** and deny consent, then cancel another attempt. Try again and switch apps or interrupt connectivity. Wait over five minutes on one attempt and confirm it cannot complete. Restart and retry successfully. Repeat with another test account. Check the consent text and confirm the session survives restart but is absent from a second vault.
 3. In pCloud, make a nested test folder visible to the app containing only a small file named `remote.md`. In the vault create `notes/local.md` and a small image. Choose the nested folder by name. Run **Sync**. Expect one download and two uploads, apart from any additional test files. If listing or reading fails, stop and report the stage. Close the preview once and verify no files changed.
 4. Preview again and apply. Check all three files on both sides, including image bytes. Restart and preview again. Expect only skips. Switch to a second empty root and inspect its initial plan without applying it. Return to the first root and verify its history.
-5. Edit the same note differently on each side several seconds apart. Expect the newer content to win. Test equal timestamps if the device allows, with both preference settings. Change a target after preview and expect a stale-plan stop. Start a fresh preview.
-6. Delete a synced note on one side and edit it on the other. The edited note should return on both sides. Delete it again without editing the survivor. Check the planned deletion and apply. Open **History and recovery** and restore the prior note to a separate filename. Check the original path stays absent.
+5. Edit the same note differently on each side several seconds apart. Confirm that the newer content is suggested and choose a version. Test equal timestamps with automatic newest and oldest policies if the device allows. Both should defer. Change a target after preview and expect a stale-plan stop. Start a fresh preview.
+6. Delete a synced note on one side and edit it on the other. Approve restoration of the edited note and check both sides. Delete it again without editing the survivor. Check the planned deletion and apply. Open **History and recovery** and restore the prior note to a separate filename. Check the original path stays absent.
 7. Add 20 small disposable files. Check the second confirmation is required. Cancel during transfer or turn off networking. Restart and replan. Confirm previously completed files are intact and incomplete transfers have no final filenames. Check staged leftovers only after sync has stopped.
 8. Verify provider revocation and disconnect. Report only step numbers, pass/fail, platform versions, region, sanitized error codes and unexpected counts. Omit file paths, note contents, credentials and authorization links.
 
