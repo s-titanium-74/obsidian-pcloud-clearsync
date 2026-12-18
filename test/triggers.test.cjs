@@ -14,6 +14,7 @@ function fixture(t) {
   let next = 1;
   let layout;
   let runs = 0;
+  const runTriggers = [];
   let running = false;
   let now = 1000;
   t.mock.method(Date, "now", () => now);
@@ -59,7 +60,10 @@ function fixture(t) {
   };
 
   return {
-    start: (triggers, clock) => schedule(app, { ...off, ...triggers }, () => { runs++; }, () => running, clock),
+    start: (triggers, clock, observe) => schedule(app, { ...off, ...triggers }, trigger => {
+      runs++;
+      runTriggers.push(trigger);
+    }, () => running, clock, observe),
     ready: () => layout?.(),
     emit: (name, path, oldPath) => events.get(name)?.({ path }, oldPath),
     foreground(state) {
@@ -81,7 +85,7 @@ function fixture(t) {
     },
     runs: () => runs,
     busy: value => { running = value; },
-    timers, intervals, events, visibility,
+    timers, intervals, events, visibility, runTriggers,
   };
 }
 
@@ -229,4 +233,72 @@ test("unloading before vault layout ready prevents all deferred trigger registra
   assert.equal(f.timers.size, 0);
   assert.equal(f.intervals.size, 0);
   assert.equal(f.runs(), 0);
+});
+
+test("diagnostics report the coalesced trigger, due time, minimum interval and busy retry", t => {
+  const f = fixture(t);
+  const events = [];
+  const stop = f.start({startup: true, resume: true, delay: 3, interval: 1, minimum: 10}, {},
+    (...args) => events.push(args));
+  f.ready();
+  assert.deepEqual(events, [["Startup", "queued", 1000, false]]);
+  f.fireTimers();
+  f.advance(2000);
+  f.emit("modify", "note.md");
+  f.foreground("visible");
+  f.busy(true);
+  f.fireIntervals();
+  f.fireTimers();
+  assert.deepEqual(events, [
+    ["Startup", "queued", 1000, false],
+    ["Startup", "start", 1000, false],
+    ["File change", "queued", 11000, true],
+    ["Foreground", "queued", 11000, true],
+    ["Interval", "busy", 3000, false],
+    ["Foreground", "busy", 12000, true],
+  ]);
+  f.busy(false);
+  f.fireTimers();
+  f.advance(12000);
+  f.fireIntervals();
+  f.fireTimers();
+  assert.deepEqual(events.slice(-3), [
+    ["Foreground", "start", 12000, true],
+    ["Interval", "queued", 24000, false],
+    ["Interval", "start", 24000, false],
+  ]);
+  assert.deepEqual(f.runTriggers, ["Startup", "Foreground", "Interval"]);
+  stop();
+  f.fireTimers();
+  assert.equal(events.length, 9);
+});
+
+test("ordinary debounce reports its trigger and busy drops without a retry", t => {
+  const f = fixture(t);
+  const events = [];
+  const stop = f.start({delay: 3}, {}, (...args) => events.push(args));
+  f.ready();
+  f.emit("modify", "note.md");
+  f.fireTimers();
+  f.emit("modify", "note.md");
+  f.busy(true);
+  f.fireTimers();
+  assert.deepEqual(events, [
+    ["File change", "queued", 4000, false],
+    ["File change", "start", 4000, false],
+    ["File change", "queued", 7000, false],
+    ["File change", "busy", 7000, false],
+  ]);
+  assert.deepEqual(f.runTriggers, ["File change"]);
+  assert.equal(f.timers.size, 0);
+  stop();
+});
+
+test("a failing optional observer cannot interfere with scheduling", t => {
+  const f = fixture(t);
+  const stop = f.start({startup: true}, {}, () => { throw new Error("debug unavailable"); });
+  f.ready();
+  f.fireTimers();
+  assert.equal(f.runs(), 1);
+  stop();
 });

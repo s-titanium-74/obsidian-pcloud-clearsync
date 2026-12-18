@@ -3,9 +3,13 @@ import type { App, EventRef, TAbstractFile } from "obsidian";
 import { excluded } from "./paths";
 import type { Triggers } from "./types";
 
+export type Trigger = "Startup" | "Foreground" | "File change" | "Interval";
+export type TriggerPhase = "queued" | "busy" | "start";
+
 /** Schedule opt-in triggers for a loaded vault. Cleanup also invalidates deferred layout callbacks. */
-export function schedule(app: App, triggers: Triggers, run: () => void, busy: () => boolean,
-  clock: {lastStart?: number} = {}): () => void {
+export function schedule(app: App, triggers: Triggers, run: (trigger: Trigger) => void, busy: () => boolean,
+  clock: {lastStart?: number} = {},
+  observe?: (trigger: Trigger, phase: TriggerPhase, due: number, limited: boolean) => void): () => void {
   if (!triggers.startup && !triggers.resume && !triggers.delay && !triggers.interval) return () => {};
   let closed = false;
   let pending: ReturnType<typeof setTimeout> | undefined;
@@ -13,27 +17,41 @@ export function schedule(app: App, triggers: Triggers, run: () => void, busy: ()
   const refs: EventRef[] = [];
 
   const minimum = (triggers.minimum ?? 0) * 1000;
-  const queue = (delay: number) => {
-    if (closed || busy()) return;
+  const report = (trigger: Trigger, phase: TriggerPhase, due: number, limited: boolean) => {
+    try { observe?.(trigger, phase, due, limited); } catch { /* Optional diagnostics. */ }
+  };
+  const queue = (trigger: Trigger, delay: number) => {
+    if (closed) return;
+    if (busy()) {
+      report(trigger, "busy", Date.now(), false);
+      return;
+    }
     clearTimeout(pending);
-    const remaining = clock.lastStart === undefined ? 0 : Math.max(0, minimum - (Date.now() - clock.lastStart));
+    const now = Date.now();
+    const remaining = clock.lastStart === undefined ? 0 : Math.max(0, minimum - (now - clock.lastStart));
     const wait = Math.max(delay, remaining);
+    const limited = remaining > delay;
     const fire = () => {
       pending = undefined;
       if (closed) return;
       if (busy()) {
         // A request held for the minimum interval may still be waiting for an operation to finish.
-        if (remaining > 0) pending = setTimeout(fire, 1000);
+        if (remaining > 0) {
+          pending = setTimeout(fire, 1000);
+          report(trigger, "busy", Date.now() + 1000, true);
+        } else report(trigger, "busy", Date.now(), false);
         return;
       }
       clock.lastStart = Date.now();
-      run();
+      report(trigger, "start", clock.lastStart, limited);
+      run(trigger);
     };
     pending = setTimeout(fire, wait);
+    report(trigger, "queued", now + wait, limited);
   };
 
   const resume = () => {
-    if (document.visibilityState === "visible") queue(0);
+    if (document.visibilityState === "visible") queue("Foreground", 0);
   };
 
   const eligible = (path: string) => {
@@ -43,7 +61,7 @@ export function schedule(app: App, triggers: Triggers, run: () => void, busy: ()
   };
 
   const changed = (file: TAbstractFile) => {
-    if (eligible(file.path)) queue(triggers.delay * 1000);
+    if (eligible(file.path)) queue("File change", triggers.delay * 1000);
   };
 
   app.workspace.onLayoutReady(() => {
@@ -57,11 +75,11 @@ export function schedule(app: App, triggers: Triggers, run: () => void, busy: ()
       refs.push(app.vault.on("modify", changed));
       refs.push(app.vault.on("delete", changed));
       refs.push(app.vault.on("rename", (file, oldPath) => {
-        if (eligible(file.path) || eligible(oldPath)) queue(triggers.delay * 1000);
+        if (eligible(file.path) || eligible(oldPath)) queue("File change", triggers.delay * 1000);
       }));
     }
-    if (triggers.interval > 0) interval = setInterval(() => queue(0), triggers.interval * 60_000);
-    if (triggers.startup) queue(0);
+    if (triggers.interval > 0) interval = setInterval(() => queue("Interval", 0), triggers.interval * 60_000);
+    if (triggers.startup) queue("Startup", 0);
   });
 
   return () => {
