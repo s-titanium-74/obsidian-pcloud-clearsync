@@ -25,6 +25,7 @@ declare const require: (name: string) => {
 };
 
 export class Local implements Store {
+    cacheHits = 0;
     private readonly adapter: DataAdapter;
 
     constructor(private readonly app: App, private readonly status?: SyncStatus,
@@ -85,6 +86,7 @@ export class Local implements Store {
         const cached = this.cache?.get(path);
         if (before.key && cached?.key === before.key) {
             checkSignal(signal);
+            this.cacheHits++;
             return { key: before.key, version: { ...cached.version } };
         }
         const data = new Uint8Array(await this.adapter.readBinary(path));
@@ -99,6 +101,7 @@ export class Local implements Store {
     }
 
     async scan(signal: AbortSignal): Promise<Snapshot> {
+        this.cacheHits = 0;
         const result: Snapshot = new Map();
         const nextCache = new Map<string, CacheEntry>();
         if ((await this.adapter.stat(""))?.type !== "folder") {

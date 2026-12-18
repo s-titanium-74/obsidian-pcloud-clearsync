@@ -31,7 +31,12 @@ function fixture(isDesktop = true) {
     },
     setText(text) { this.text = text; },
     setAttribute(key, value) { this[key] = value; },
-    addEventListener() {},
+    style: {},
+    append(...children) { this.children.push(...children); },
+    createDiv() { return this.createEl("div"); },
+    contains(target) { return this === target || this.children.some(child => child.contains(target)); },
+    addEventListener(type, callback) { this[type] = callback; },
+    removeEventListener(type) { delete this[type]; },
   });
   class Plugin {
     app = { secretStorage: {
@@ -69,17 +74,21 @@ function fixture(isDesktop = true) {
     onClick(callback) { this.click = callback; buttons.set(this.label, callback); return this; }
   }
   class Modal {
+    titleEl = element();
     contentEl = element();
     setTitle() {}
     open() { modal = this; this.onOpen(); }
     close() { this.onClose(); }
   }
   class Notice {
-    constructor(message) { this.message = message; notices.push(this); }
+    containerEl = element();
+    constructor(message, duration) { this.message = message; this.duration = duration; notices.push(this); }
+    setMessage(message) { this.message = message; return this; }
     hide() { this.hidden = true; }
   }
   const module = { exports: {} };
   const context = {
+    activeDocument: {createDocumentFragment: element, createElement: element},
     module, AbortController, URLSearchParams, FormData, setTimeout, clearTimeout, setInterval, clearInterval,
     require(name) {
       assert.equal(name, "obsidian");
@@ -275,7 +284,7 @@ test("scan caches are reused only within the active account, region and folder",
     plugin.auth.session = () => ({account, region, token: "fixture-secret"});
     plugin.root = () => ({id, path: "/"});
     const before = listings;
-    await plugin.sync(false, true);
+    await plugin.runSync("Startup");
     assert.equal(listings, before + 1);
     return plugin.scans;
   }
@@ -299,4 +308,66 @@ test("scan caches are reused only within the active account, region and folder",
   plugin.onunload();
   assert.equal(plugin.scans, undefined);
   assert.ok(storage.has(slot));
+});
+
+test("scheduled alerts and desktop status open fresh manual reviews even in automatic mode", async t => {
+  const {plugin, notices, context, modal} = fixture();
+  await plugin.onload();
+  t.after(() => plugin.onunload());
+  Object.assign(context, {TextEncoder, crypto});
+  const token = "test-private-token";
+  const name = "confidential-file.md";
+  let changed = true, fail = false, listings = 0, writes = 0;
+  plugin.app.vault = {configDir: ".obsidian", adapter: {
+    exists: async () => true,
+    list: async dir => ({files: dir || !changed ? [] : [name], folders: []}),
+    stat: async path => path === name ? {type: "file", size: 1, mtime: 1} : {type: "folder"},
+    readBinary: async () => new Uint8Array([65]).buffer,
+    write: async () => { writes++; },
+  }};
+  context.fetch = async (href, request) => {
+    if (!href.endsWith("/listfolder")) writes++;
+    listings++;
+    if (fail) throw Error(token);
+    return Response.json({result: 0, metadata: {folderid: 7, isfolder: true, contents: []}});
+  };
+  plugin.auth.session = () => ({account: "12345678", region: "EU", token});
+  plugin.root = () => ({id: 7, path: "/private-root"});
+  await plugin.update({mode: "manual", debug: true, debugNotices: false});
+  await plugin.runSync("Startup");
+  const alert = notices.find(n => n.duration === 0);
+  assert.ok(alert);
+  assert.equal(modal(), undefined);
+  assert.match(plugin.indicator.text, /Pending.*↑ 1/);
+  assert.match(plugin.debugText(), /Cache hits/);
+  assert.doesNotMatch(plugin.debugText(), /confidential|private|12345678/);
+  await plugin.update({mode: "auto", policy: "local"});
+  const open = () => alert.containerEl.click({target:alert.containerEl, preventDefault(){}, stopImmediatePropagation(){}});
+  const waitFor = async check => {
+    for (let i=0; i<100 && !check(); i++) await new Promise(resolve => setTimeout(resolve, 2));
+    assert.ok(check());
+  };
+  for (const click of [open, plugin.indicator.click]) {
+    const before = listings;
+    const previous = modal();
+    click();
+    await waitFor(() => modal() && modal() !== previous && modal().titleEl.text === "Review sync plan");
+    assert.equal(listings, before + 1);
+    assert.equal(writes, 0);
+    assert.equal(plugin.prefs.mode, "auto");
+    modal().close();
+    await waitFor(() => !plugin.busy);
+  }
+  assert.ok(alert.hidden);
+  fail = true;
+  await plugin.runSync("Startup");
+  const failure = notices.at(-1);
+  assert.match(failure.message.children[0].textContent, /Sync failed/);
+  assert.doesNotMatch(plugin.debugText(), /private-token/);
+  fail = changed = false;
+  await plugin.update({mode:"manual"});
+  await plugin.runSync("Startup");
+  assert.ok(failure.hidden);
+  await plugin.update({debug:false});
+  assert.equal(plugin.debugText(), "");
 });

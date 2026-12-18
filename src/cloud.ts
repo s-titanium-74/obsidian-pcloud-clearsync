@@ -71,6 +71,7 @@ const parallelDownloads = 3;
 const parallelBytes = 24 * 1024 * 1024;
 
 export class Cloud implements Store {
+  cacheHits = 0;
   constructor(private readonly session: Session, private readonly root: Root,
     private readonly omit: (path: string) => boolean = excluded,
     private readonly nativeDownload?: NativeDownload,
@@ -189,6 +190,7 @@ export class Cloud implements Store {
   }
 
   async scan(signal: AbortSignal): Promise<Snapshot> {
+    this.cacheHits = 0;
     const versions: Snapshot = new Map();
     const nextCache: ScanCache = new Map();
     try {
@@ -222,6 +224,7 @@ export class Cloud implements Store {
       for (const file of pending) {
         const cached = this.cache.get(file.path);
         if (file.key !== null && cached?.key === file.key) {
+          this.cacheHits++;
           versions.set(file.path, cached.version);
           nextCache.set(file.path, cached);
           continue;

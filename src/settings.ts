@@ -74,11 +74,17 @@ export function pickRoot(app: App, session: Session, signal: AbortSignal): Promi
 export class ClearSyncSettingTab extends PluginSettingTab {
   private visible = false;
   private state?: Setting;
+  private debugOutput?: HTMLElement;
   constructor(app: App, private readonly pluginRef: ClearSyncPlugin) { super(app, pluginRef); }
-  hide() { this.visible = false; }
+  hide() { this.visible = false; this.debugOutput = undefined; }
   refresh() { if (this.visible) this.display(); }
   refreshState() {
-    if (this.visible) this.state?.setDesc(this.pluginRef.syncState());
+    if (!this.visible) return;
+    this.state?.setDesc(this.pluginRef.syncState());
+    if (this.debugOutput) {
+      const text = this.pluginRef.debugText() || "No debug events recorded.";
+      if (this.debugOutput.textContent !== text) this.debugOutput.setText(text);
+    }
   }
 
   display() {
@@ -87,6 +93,7 @@ export class ClearSyncSettingTab extends PluginSettingTab {
     const plugin = this.pluginRef;
     const prefs = plugin.prefs;
     el.empty();
+    this.debugOutput = undefined;
 
     this.state = new Setting(el).setName("Current state").setDesc(plugin.syncState());
     this.state.descEl.setAttribute("aria-live", "polite");
@@ -199,6 +206,36 @@ export class ClearSyncSettingTab extends PluginSettingTab {
 
     el.createEl("p", { text: "Confirmation is always required for two or more deletions affecting at least 25% of previously synced files." });
     new Setting(el).setName("Advanced").setHeading();
+    toggle("Debug mode", "Enable optional sync timing and diagnostic tools.", prefs.debug,
+      debug => void plugin.update({ debug }));
+    if (prefs.debug) {
+      toggle("Trigger and timing notices", "Show brief notices when automatic sync triggers are received or delayed.",
+        prefs.debugNotices, debugNotices => void plugin.update({ debugNotices }));
+      toggle("Countdown", "Show time until the next automatic sync, including the minimum interval.",
+        prefs.debugCountdown, debugCountdown => void plugin.update({ debugCountdown }));
+      toggle("Debug log", "Keep the last 100 diagnostic events in memory, without file paths or account details.",
+        prefs.debugLog, debugLog => void plugin.update({ debugLog }));
+      if (prefs.debugLog) {
+        const copy = new Setting(el).setName("Copy debug log")
+          .setDesc("Copy the current diagnostic events to the clipboard.");
+        copy.addButton(b => b.setButtonText("Copy").onClick(async () => {
+          const log = plugin.debugText();
+          if (!log) {
+            copy.setDesc("No debug events recorded.");
+            return;
+          }
+          try {
+            await navigator.clipboard.writeText(log);
+            copy.setDesc("Debug log copied.");
+          } catch {
+            copy.setDesc("Unable to copy the debug log. You can select the text below.");
+          }
+        }));
+        const log = el.createEl("details");
+        log.createEl("summary", { text: "View debug log" });
+        this.debugOutput = log.createEl("pre", { text: plugin.debugText() || "No debug events recorded." });
+      }
+    }
     const exclusions = el.createEl("details");
     exclusions.createEl("summary", { text: "Excluded files and folders" });
     const list = exclusions.createEl("ul");

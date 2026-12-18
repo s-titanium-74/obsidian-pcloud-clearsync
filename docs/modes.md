@@ -6,13 +6,29 @@ The sync command and the optional triggers use the same planner, scoped history 
 
 The settings tab groups connection, sync, automatic timing, backup usage and recovery, safety and advanced information. The collapsed diagnostics summary omits credentials, account identifiers, paths and note contents. The plugin interface is in English.
 
-On desktop, click the ClearSync status bar item. On Android, tap the ribbon icon. The **Show status** command also reports the connection, selected folder and last run. The settings tab shows local backup usage for the current folder, including staging payloads counted against the 1 GiB limit.
+On desktop, click the ClearSync status bar item to open a fresh review. You can also focus it and press Enter or Space. The review requires **Apply plan** even in automatic modes. The **Sync** command and **Sync now** button still use the configured application mode. On Android, the ribbon icon shows status. The **Show status** command reports the connection, selected folder and last run. The settings tab shows local backup usage for the current folder, including staging payloads counted against the 1 GiB limit.
 
 - **Sync status unknown** means this scope has no recorded check. Run a sync to check both sides.
 - **Pending** can indicate an observed local change, a deferred decision, a failure or an interrupted run. Inspect the last result and start a new preview in manual review mode.
 - **No pending changes observed** means the last scan or completed run found no remaining differences and ClearSync has seen no subsequent eligible changes. Remote edits, changes while Obsidian was closed and missed events require another scan to detect.
 
 ClearSync records a change counter and per-scope state in vault-local storage on this device. The marker contains no note contents, filenames or tokens. Switching sync folders keeps their status separate. Restore operations can create new work. Late file notifications may conservatively mark a completed transfer as pending. If local storage is unavailable the marker may not survive a restart. The indicator never replaces a full scan.
+
+## Review alerts
+
+Scheduled runs leave one persistent notice when a review is needed. The notice distinguishes ordinary pending changes, unresolved conflicts (warning) and failed syncs (error). Arrows show proposed uploads and downloads from the latest scan. Deletions and conflicts are counted separately. Automatic non-conflict runs can finish the independent changes before reporting what remains. Successful scheduled runs without pending changes clear the alert.
+
+Click the notice or **Review changes** to scan both sides again. The alert clears when review opens. Closing the review without applying leaves the files pending. **Dismiss** hides the notice without accepting changes. Repeated identical notices stay dismissed until the alert changes or clears. The status bar remains available. The alert itself lasts only for the current plugin session. Switching accounts or folders clears it.
+
+## Debug mode
+
+Enable **Settings → ClearSync for pCloud → Advanced → Debug mode** during testing. It starts off on new and upgraded installations. Enabling it leaves sync timing, permissions and application mode unchanged. Three independent switches are available.
+
+- **Trigger and timing notices** shows brief messages for automatic triggers, delays, skipped checks, outcomes and elapsed time. A new debug message replaces the previous one. These messages are separate from persistent review alerts.
+- **Countdown** shows the remaining wait for a queued check on the desktop status bar, including delays caused by the minimum interval. For example, a file edit 15 seconds after an automatic start with a 10-second file delay and 60-second minimum waits approximately 45 seconds. The countdown starts once an event is queued. It does not count down to a future periodic trigger.
+- **Debug log** keeps the latest 100 events in memory with UTC timestamps. Open **View debug log** or use **Copy debug log**. A cache hit count of 2/2 means both eligible file versions on that side were reused. Plan counts describe proposed changes. Check the outcome to confirm completion. Timing ends when the initial result or review is ready, excluding time spent making review decisions.
+
+The log omits filenames, paths, account identifiers, credentials, note content and raw exceptions. Copying writes the displayed log to the system clipboard. Disabling the log or debug mode, or unloading the plugin, clears the in-memory history. No debug history is saved to disk.
 
 ## Application modes
 
@@ -47,6 +63,6 @@ All four optional triggers are disabled initially.
 
 The minimum automatic interval defaults to 60 seconds between automatic starts. Events during this interval share a delayed request. Set the minimum to zero to remove the delay. The Sync command is always independent of this limit.
 
-Triggers perform no work while Obsidian is closed. Mobile operating systems may suspend timers or network access while the app is in the background. A trigger while a run is active is ignored. A background trigger in manual review mode or with a large plan asks the user to open the manual sync command for review. Deferred conflicts can also be reviewed using that command. No background trigger opens a modal.
+Triggers perform no work while Obsidian is closed. Mobile operating systems may suspend timers or network access while the app is in the background. A trigger while a run is active is ignored. A scheduled check in manual review mode that detects changes, a large plan or unresolved conflicts prompts the user to open a review. No background trigger opens a modal.
 
 Device testing remains important for foreground transitions and file-change detection on Windows and Android.

@@ -8,13 +8,15 @@ import { Local } from "./local";
 import { ClearSyncSettingTab, pickRoot } from "./settings";
 import { showHistory, showSync } from "./sync-ui";
 import { safeMessage, SafeError } from "./errors";
-import type { Root, Session, SyncOptions, Triggers } from "./types";
+import type { Root, Session, Step, SyncOptions, Triggers } from "./types";
 import { prepare, reviewOutcome, type SyncOutcome } from "./policy";
 import { SyncStatus } from "./status";
 import { clearScans, loadScans, saveScans, type ScanMaps } from "./scan-cache";
-import { schedule } from "./triggers";
+import { SyncDebug, type DebugOptions } from "./debug";
+import { ReviewAlerts } from "./alerts";
+import { schedule, type Trigger } from "./triggers";
 
-interface Preferences extends SyncOptions, Triggers {
+interface Preferences extends SyncOptions, Triggers, DebugOptions {
   roots: Record<string, Root>;
   results: Record<string, string>;
 }
@@ -31,6 +33,10 @@ function preferences(data: Partial<Preferences> | null): Preferences {
   const bounded = (value: unknown, min: number, max: number, fallback: number) =>
     typeof value === "number" && Number.isInteger(value) && value >= min && value <= max ? value : fallback;
   const settings: Preferences = {
+    debug: data?.debug === true,
+    debugCountdown: data?.debugCountdown !== false,
+    debugNotices: data?.debugNotices !== false,
+    debugLog: data?.debugLog !== false,
     minimum: bounded(data?.minimum, 0, 3600, 60),
     changeLimit: bounded(data?.changeLimit, 1, 10000, 20),
     deleteLimit: bounded(data?.deleteLimit, 1, 10000, 5),
@@ -56,6 +62,19 @@ function preferences(data: Partial<Preferences> | null): Preferences {
   return settings;
 }
 
+function summarize(steps: readonly Step[]) {
+  let uploads = 0, downloads = 0, deletions = 0, conflicts = 0;
+  for (const step of steps) {
+    if (step.conflict) conflicts++;
+    else if (step.action === "upload") uploads++;
+    else if (step.action === "download") downloads++;
+    else if (step.action !== "skip") deletions++;
+  }
+  const text = [uploads && `↑ ${uploads}`, downloads && `↓ ${downloads}`,
+    deletions && `Delete ${deletions}`, conflicts && `Conflicts ${conflicts}`].filter(Boolean).join(" · ");
+  return { text, conflicts };
+}
+
 export default class ClearSyncPlugin extends Plugin {
   prefs = preferences(null);
   auth!: Auth;
@@ -70,6 +89,29 @@ export default class ClearSyncPlugin extends Plugin {
   private indicator?: HTMLElement;
   private triggerClock: { lastStart?: number } = {};
   private stopTriggers?: () => void;
+  private readonly debug = new SyncDebug(() => this.prefs, () => {
+    this.refreshIndicator();
+    this.tab?.refreshState();
+  });
+  private readonly alerts = new ReviewAlerts(scope => this.openReview(scope));
+  private reviewSummary?: { scope: string; text: string };
+
+  debugText() { return this.debug.text(); }
+
+  private openReview(expected?: string) {
+    if (this.lifetime.signal.aborted) return;
+    try {
+      const scope = this.activeScope();
+      if (expected && expected !== scope) return;
+      if (!scope) return this.notify(this.status());
+      void this.runSync("review");
+    } catch (error) { this.notify(safeMessage(error)); }
+  }
+
+  private clearReview() {
+    this.alerts.clear();
+    this.reviewSummary = undefined;
+  }
 
   async onload() {
     const life = this.lifetime = new AbortController();
@@ -89,7 +131,16 @@ export default class ClearSyncPlugin extends Plugin {
     };
     if (Platform.isDesktop) {
       this.indicator = this.addStatusBarItem();
-      this.indicator.addEventListener("click", showStatus);
+      const review = () => { if (!life.signal.aborted) this.openReview(); };
+      this.indicator.setAttribute("role", "button");
+      this.indicator.setAttribute("tabindex", "0");
+      this.indicator.addEventListener("click", review);
+      this.indicator.addEventListener("keydown", event => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          review();
+        }
+      });
     } else {
       this.indicator = this.addRibbonIcon("cloud", "ClearSync status", showStatus);
     }
@@ -110,18 +161,23 @@ export default class ClearSyncPlugin extends Plugin {
 
   private configureTriggers(onLoad = true) {
     this.stopTriggers?.();
-    this.stopTriggers = schedule(this.app, { ...this.prefs, startup: onLoad && this.prefs.startup }, () => {
+    this.debug.stopCountdown();
+    this.stopTriggers = schedule(this.app, { ...this.prefs, startup: onLoad && this.prefs.startup }, trigger => {
       if (this.lifetime.signal.aborted || this.operation) return;
       try {
         const session = this.auth.session();
-        if (session && this.root(session)) void this.sync(false, true);
+        if (session && this.root(session)) void this.runSync(trigger);
+        else this.debug.record("Check skipped · no active sync folder");
       } catch (error) { this.notify(safeMessage(error)); }
-    }, () => !!this.operation, this.triggerClock);
+    }, () => !!this.operation, this.triggerClock,
+      (trigger, phase, due, limited) => this.debug.event(trigger, phase, due, limited));
   }
 
   onunload() {
     this.scans = undefined;
     this.lifetime.abort();
+    this.clearReview();
+    this.debug.reset();
     this.tracker?.stop();
     this.stopTriggers?.();
     this.cancel();
@@ -155,7 +211,10 @@ export default class ClearSyncPlugin extends Plugin {
       const session = this.auth.session();
       if (!session) return "Disconnected";
       const root = this.root(session);
-      return root ? this.tracker.label(identity(session) + "-" + root.id) : "Choose a folder";
+      if (!root) return "Choose a folder";
+      const scope = identity(session) + "-" + root.id;
+      if (this.reviewSummary?.scope === scope) return "Pending · " + this.reviewSummary.text;
+      return this.tracker.label(scope);
     } catch { return "Status unavailable"; }
   }
 
@@ -163,7 +222,10 @@ export default class ClearSyncPlugin extends Plugin {
     if (!this.indicator || this.lifetime.signal.aborted) return;
     const state = this.syncState();
     if (Platform.isDesktop) {
-      this.indicator.setText("ClearSync · " + state);
+      const countdown = this.busy ? "" : this.debug.countdown();
+      const suffix = countdown && this.reviewSummary ? " · " + state : "";
+      this.indicator.setText("ClearSync · " + (countdown || state) + suffix);
+      this.indicator.setAttribute("title", state + " · Click to review changes");
     } else {
       this.indicator.setAttribute("aria-label", "ClearSync · " + state);
       let icon = "cloud";
@@ -217,9 +279,11 @@ export default class ClearSyncPlugin extends Plugin {
     this.prefs = next;
   }
 
-  update(values: Partial<SyncOptions & Triggers>) {
+  update(values: Partial<SyncOptions & Triggers & DebugOptions>) {
     return this.run("Saving settings", async () => {
       await this.persist(preferences({ ...this.prefs, ...values }));
+      // Apply individual switches without discarding an unrelated log or countdown.
+      this.debug.applyOptions();
       if (!this.lifetime.signal.aborted && ["startup", "resume", "delay", "interval", "minimum"].some(k => k in values)) {
         this.configureTriggers(false);
       }
@@ -235,6 +299,7 @@ export default class ClearSyncPlugin extends Plugin {
   connect() {
     return this.run("Approve access in the browser, then return to Obsidian", async signal => {
       await this.auth.connect(signal);
+      this.clearReview();
       this.resetScans();
       this.notify(this.status());
     });
@@ -243,6 +308,7 @@ export default class ClearSyncPlugin extends Plugin {
   disconnect() {
     return this.run("Disconnecting", async () => {
       this.auth.disconnect();
+      this.clearReview();
       this.resetScans();
       this.notify("Local credentials cleared. Revoke the app separately in pCloud account settings.");
     });
@@ -260,11 +326,19 @@ export default class ClearSyncPlugin extends Plugin {
       const root = await pickRoot(this.app, session, signal);
       if (!root || signal.aborted) return;
       await this.persist({ ...this.prefs, roots: { ...this.prefs.roots, [identity(session)]: root } });
+      this.clearReview();
       this.resetScans();
     });
   }
 
-  sync(history = false, scheduled = false) {
+  sync(history = false) {
+    return this.runSync(history ? "history" : "sync");
+  }
+
+  private runSync(source: "history" | "sync" | "review" | Trigger) {
+    const history = source === "history";
+    const reviewOnly = source === "review";
+    const scheduled = !history && !reviewOnly && source !== "sync";
     return this.run(history ? "History and recovery" : scheduled ? "Scheduled sync" : "Sync", async signal => {
       const session = this.session();
       const root = this.root(session);
@@ -272,6 +346,8 @@ export default class ClearSyncPlugin extends Plugin {
       const scope = identity(session) + "-" + root.id;
       const archive = new Archive(this.app, scope);
       if (history) return showHistory(this.app, archive, signal);
+      const started = Date.now();
+      if (!scheduled) this.debug.record(reviewOnly ? "Review requested" : "Sync requested", true);
       if (this.scans?.scope !== scope) {
         if (this.scans) this.resetScans();
         const maps = this.ignoreStoredScans ? { scope, local: new Map(), remote: new Map() }
@@ -283,29 +359,57 @@ export default class ClearSyncPlugin extends Plugin {
       const maps = this.scans;
       const local = new Local(this.app, this.tracker, maps.local);
       const cloud = new Cloud(session, root, path => local.excludes(path), requestUrl, maps.remote);
-      const engine = new Engine(local, cloud, archive, this.prefs, scanSignal => saveScans(this.app, maps, scanSignal));
+      const options = reviewOnly ? { ...this.prefs, mode: "manual" as const } : this.prefs;
+      let summary = summarize([]);
+      const engine = new Engine(local, cloud, archive, options, async (scanSignal, steps) => {
+        await saveScans(this.app, maps, scanSignal);
+        if (scanSignal.aborted || signal.aborted) return;
+        summary = summarize(steps);
+        if (this.prefs.debug) {
+          const localCount = steps.filter(step => step.local).length;
+          const remoteCount = steps.filter(step => step.remote).length;
+          this.debug.record(`Cache hits · device ${local.cacheHits}/${localCount} · pCloud ${cloud.cacheHits}/${remoteCount}`);
+          this.debug.record("Plan · " + (summary.text || "No changes"));
+        }
+      });
       const tracker = this.tracker;
       const generation = tracker.begin(scope);
       let outcome: SyncOutcome = "cancelled";
       let last = "";
+      let reported = false;
+      const report = (message: string, state: SyncOutcome) => {
+        outcome = state;
+        last = new Date().toISOString() + " " + message;
+        if (signal.aborted || this.lifetime.signal.aborted) return;
+        const elapsed = reported ? "" : ` · ${Date.now() - started} ms`;
+        const label = { clean: options.mode === "manual" && !reported ? "No changes" : "Sync complete",
+          pending: "Review needed", failed: "Sync failed", cancelled: "Cancelled" }[state];
+        const trigger = scheduled ? source + " · " : "";
+        const counts = state === "pending" && !reported ? " · " + summary.text : "";
+        this.debug.record(trigger + label + elapsed + counts, true);
+        this.reviewSummary = undefined;
+        if (state === "failed") {
+          this.alerts.show(scope, "error", message);
+        } else if (state === "pending" && scheduled) {
+          this.reviewSummary = { scope, text: summary.text };
+          this.alerts.show(scope, summary.conflicts ? "conflict" : "pending", summary.text + "\n" + message);
+        } else if (state !== "cancelled") {
+          this.alerts.clear();
+          if (state === "pending" && !reported) this.reviewSummary = { scope, text: summary.text };
+        }
+        reported = true;
+      };
       try {
         if (scheduled) {
-          const review = await prepare(engine, this.prefs, signal, () => {});
-          outcome = reviewOutcome(review);
-          last = new Date().toISOString() + " " + review.status;
-          if (outcome === "pending") this.notify(review.status + " Run ClearSync: Sync to review.");
+          const review = await prepare(engine, options, signal, () => {});
+          report(review.status, reviewOutcome(review));
         } else {
-          await showSync(this.app, root, engine, this.prefs, signal,
-            (message, state) => {
-              outcome = state;
-              last = new Date().toISOString() + " " + message;
-            });
+          await showSync(this.app, root, engine, options, signal, report);
         }
       } catch (error) {
-        outcome = signal.aborted ? "cancelled" : "failed";
-        last = new Date().toISOString() + " " + (signal.aborted ? "Sync cancelled." : safeMessage(error));
-        throw error;
+        report(signal.aborted ? "Sync cancelled." : safeMessage(error), signal.aborted ? "cancelled" : "failed");
       } finally {
+        if (signal.aborted && !this.lifetime.signal.aborted) this.debug.record("Operation cancelled", true);
         tracker.finish(scope, generation, outcome);
         if (last && !signal.aborted) await this.persist({ ...this.prefs, results: { ...this.prefs.results, [scope]: last } });
       }
