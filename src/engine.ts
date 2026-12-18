@@ -97,7 +97,7 @@ export class Engine {
     private readonly limits: Limits;
 
     constructor(private readonly local: Store, private readonly remote: Store, private readonly archive: Archive,
-        limits: Limits = defaultLimits) {
+        limits: Limits = defaultLimits, private readonly onScanned?: (signal: AbortSignal) => Promise<void>) {
         this.limits = safeLimits(limits);
     }
 
@@ -116,6 +116,8 @@ export class Engine {
         const paths = new Set([...baseline.keys(), ...local.keys(), ...remote.keys()]);
         const steps = Array.from(paths).sort().filter(path => !this.ignores(path))
             .map(path => planStep(path, local.get(path), remote.get(path), baseline.get(path), preferLocal));
+        checkSignal(signal);
+        await this.onScanned?.(signal);
         checkSignal(signal);
         return {
             baseline, preferLocal,

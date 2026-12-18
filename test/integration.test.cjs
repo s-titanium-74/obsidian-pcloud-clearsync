@@ -5,10 +5,10 @@ const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const { buildSync } = require("esbuild");
 
-// Assemble the four real modules in one bundle, preserving shared path registries.
+// Assemble the real modules in one bundle, preserving shared path registries.
 const { outputFiles } = buildSync({
   stdin: {
-    contents: ["engine", "cloud", "local", "archive"].map(name => "export * from './" + name + "';").join("\n"),
+    contents: ["engine", "cloud", "local", "archive", "scan-cache"].map(name => "export * from './" + name + "';").join("\n"),
     resolveDir: join(__dirname, "../src")
   },
   bundle: true, platform: "browser", format: "cjs", write: false,
@@ -24,7 +24,7 @@ new Function("module", "exports", "require", outputFiles[0].text)(
     throw new Error("Unexpected module: " + id);
   }
 );
-const { Engine, Cloud, Local, Archive } = moduleFixture.exports;
+const { Engine, Cloud, Local, Archive, loadScans, saveScans } = moduleFixture.exports;
 const signal = new AbortController().signal;
 const text = data => new TextDecoder().decode(data);
 const bytes = value => new TextEncoder().encode(value);
@@ -237,4 +237,48 @@ test("real stores and recovery archive cooperate through first sync, no-op, chan
   assert.equal(await local.read("remote/second.md", signal), null);
   const recoveryPlan = await preview();
   assert.deepEqual(recoveryPlan.steps.map(step => [step.path, step.action]), [[recovered, "upload"]]);
+});
+
+test("restored scans detect same-size edits made while the app was closed", async t => {
+  const root = await fs.mkdtemp(join(tmpdir(), "clearsync-restart-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const provider = new FakePcloud();
+  const rootId = provider.folder(-1, "selected");
+  const scope = "fixture:EU-1-" + rootId;
+  const originalFetch = global.fetch;
+  global.fetch = provider.fetch.bind(provider);
+  t.after(() => { global.fetch = originalFetch; });
+  let stored;
+  async function start() {
+    const adapter = Object.assign(new FileSystemAdapter(), vaultAdapter(root));
+    const app = {
+      vault: { adapter, configDir: ".obsidian" },
+      loadLocalStorage: () => stored ? JSON.parse(stored) : null,
+      saveLocalStorage: (_, value) => { stored = JSON.stringify(value); },
+    };
+    const maps = await loadScans(app, scope);
+    const local = new Local(app, undefined, maps.local);
+    const cloud = new Cloud({region: "EU", account: "1", token: "mock-token"},
+      {id: rootId, path: "/selected"}, undefined, undefined, maps.remote);
+    const engine = new Engine(local, cloud, new Archive(app, scope), undefined,
+      scanSignal => saveScans(app, maps, scanSignal));
+    return {engine, maps};
+  }
+  await fs.mkdir(join(root, ".obsidian"));
+  for (const path of ["device.md", "remote.md", "same.md"]) {
+    await fs.writeFile(join(root, path), "old");
+    provider.file(rootId, path, "old");
+  }
+  const first = await start();
+  await first.engine.apply(await first.engine.preview(false, signal), true, 30, signal, () => {});
+  await fs.writeFile(join(root, "device.md"), "new");
+  const originalTime = provider.child(rootId, "remote.md").metadata.modified;
+  provider.file(rootId, "remote.md", "new").modified = originalTime;
+  const restarted = await start();
+  assert.equal(restarted.maps.remote.size, 3);
+  const plan = await restarted.engine.preview(false, signal);
+  assert.deepEqual(plan.steps.map(step => step.action), ["upload", "download", "skip"]);
+  await restarted.engine.apply(plan, true, 30, signal, () => {});
+  assert.equal(text(provider.child(rootId, "device.md").data), "new");
+  assert.equal(await fs.readFile(join(root, "remote.md"), "utf8"), "new");
 });

@@ -96,7 +96,7 @@ test("status, settings, cancellation and stale callbacks survive unload and relo
   const {plugin, notices} = fixture();
   await plugin.onload();
   plugin.tab.display();
-  assert.deepEqual(Object.keys(plugin.commands).sort(), ["cancel", "history", "show-status", "sync"]);
+  assert.deepEqual(Object.keys(plugin.commands).sort(), ["cancel", "clear-scan-cache", "history", "show-status", "sync"]);
   const callback = plugin.commands["show-status"];
   callback();
   assert.match(notices[0].message, /Disconnected from pCloud/);
@@ -260,6 +260,10 @@ test("scan caches are reused only within the active account, region and folder",
     exists: async () => true, list: async () => ({files: [], folders: []}),
     stat: async () => ({type: "folder"}),
   }};
+  const storage = new Map();
+  const slot = "pcloud-clearsync-scans";
+  plugin.app.loadLocalStorage = key => storage.get(key);
+  plugin.app.saveLocalStorage = (key, data) => data === null ? storage.delete(key) : storage.set(key, data);
   let listings = 0;
   context.fetch = async (_, request) => {
     listings++;
@@ -277,12 +281,22 @@ test("scan caches are reused only within the active account, region and folder",
   }
   const first = await scan("1", "EU", 1);
   assert.equal(await scan("1", "EU", 1), first);
+  assert.ok(storage.has(slot));
+  await plugin.commands["clear-scan-cache"]();
+  assert.equal(storage.has(slot), false);
+  assert.equal(plugin.scans, undefined);
+  assert.notEqual(await scan("1", "EU", 1), first);
   const second = await scan("2", "EU", 1);
   const third = await scan("2", "US", 1);
   const fourth = await scan("2", "US", 2);
   for (const side of ["local", "remote"]) {
     assert.equal(new Set([first, second, third, fourth].map(pair => pair[side])).size, 4);
   }
+  assert.ok(storage.has(slot));
+  await plugin.disconnect();
+  assert.equal(storage.has(slot), false);
+  await scan("2", "US", 2);
   plugin.onunload();
   assert.equal(plugin.scans, undefined);
+  assert.ok(storage.has(slot));
 });

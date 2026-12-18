@@ -1,5 +1,33 @@
 # Measuring sync time
 
+## First sync after restarting Obsidian
+
+### Windows desktop
+
+We closed Obsidian normally, confirmed the Windows processes exited and reopened the same test vault three times per build. Startup checks were enabled in manual review mode. The two files and selected pCloud folder were unchanged across launches. Each build had already scanned the vault before the measured restarts.
+
+Elapsed time starts at the scheduled sync trigger and ends when the plugin records the review result. This includes cache restoration and the remote listing. It excludes application launch, user review and applying changes. No sync plan was applied. All six launches returned a pending review.
+
+| Build | Three first checks after restart | Median |
+| --- | --- | ---: |
+| dbede4b | 1,605 / 1,541 / 1,594 ms | 1,594 ms |
+| Persistent cache | 547 / 545 / 536 ms | 545 ms |
+
+The median fell by 66%. WebView resource timings showed one folder listing and two file metadata rechecks per baseline run, and one listing without file rechecks after the change. Native downloads are outside the WebView resource log. Real latency varies. Android was not measured.
+
+### Reproducible restart with 100 files
+
+Run `npm ci` and `node scripts/benchmark.cjs dbede4b 3 2 5` with Node 24, Git, tar and the baseline commit available. The benchmark uses a temporary desktop vault with 100 files in five subfolders (570,000 bytes per side) and 2 ms delay per mock request. After the initial and warm syncs it replaces the app, adapter, engine, stores and in-memory maps. Only the serialized device storage and existing vault, archive and mock pCloud data survive. The timer includes cache loading and saving. The harness verifies sync decisions, file contents, history, saved state and recovery backups.
+
+| Scenario | Median preview in ms, before → after | Median preview plus apply in ms, before → after | Requests before → after | File downloads before → after |
+| --- | ---: | ---: | ---: | ---: |
+| First sync with empty cache | 284.0 → 290.9 | 588.9 → 593.1 | 302 → 302 | 100 → 100 |
+| Repeat without edits | 15.7 → 14.6 | 32.0 → 32.1 | 2 → 2 | 0 → 0 |
+| Restart without edits | 288.5 → 17.2 | 304.4 → 35.4 | 302 → 2 | 100 → 0 |
+| One subsequent local edit | 16.1 → 17.0 | 119.5 → 121.6 | 34 → 34 | 6 → 6 |
+
+These are independent medians across three trials on Node 24.16.0. The restart benefit depends on having a usable cache. The first sync still has to verify the files, and cache validation and serialization add some work.
+
 ## Recursive listing compared with c7768ea
 
 Both builds use the same hash caches. The change in this comparison is how the plugin retrieves folder metadata. A normal scan now requests the selected subtree once. Preview and apply each scan separately. Direct checks before mutations still use individual folder listings.
@@ -19,7 +47,7 @@ The repeat median fell by 66%. The first preview is a single observation. Networ
 
 ### Mock pCloud with 100 files
 
-Run `node scripts/benchmark.cjs c7768ea 3 2 5` and repeat with the last argument set to `50`. The arguments select the baseline, trials, mock latency per request in milliseconds and number of direct subfolders below the root. The fixture sizes are 570,000 and 580,000 bytes per side respectively. The harness checks the resulting files, history, state and backups. Times are independent medians in milliseconds across three trials on Node 24.16.0. Counts include both preview and apply.
+Check out `dbede4b` for this historical comparison. Run `node scripts/benchmark.cjs c7768ea 3 2 5` and repeat with the last argument set to `50`. The arguments select the baseline, trials, mock latency per request in milliseconds and number of direct subfolders below the root. The fixture sizes are 570,000 and 580,000 bytes per side respectively. The harness checks the resulting files, history, state and backups. Times are independent medians in milliseconds across three trials on Node 24.16.0. Counts include both preview and apply.
 
 | Subfolders | Scenario | Preview before → after | Total before → after | Listing calls before → after | All requests before → after |
 | ---: | --- | ---: | ---: | ---: | ---: |
@@ -63,7 +91,13 @@ Real latency, bandwidth, storage speed, file sizes and directory count affect th
 
 ## What gets reused
 
-The plugin keeps paths, metadata and verified SHA-256 versions in memory for the active vault, app key, region, account and root. Changing scope, reconnecting, disconnecting, selecting a folder or unloading clears the maps. Reload the plugin to force a cold scan. No file bodies are cached.
+Each validated scan can save paths, file metadata and verified SHA-256 versions in Obsidian’s device-local storage for this vault. The cache contains no file bodies or access tokens. Paths and metadata are unencrypted. One active scope covers the app key, region, account and selected root. Reconnecting, disconnecting or choosing a folder clears the cache. Unloading releases the in-memory maps and keeps the saved copy.
+
+Use **ClearSync for pCloud: Clear scan cache** to force a fresh scan. This leaves sync history, backups, the baseline and credentials intact. The next scan repopulates the cache. Clearing the cache does not start a sync or change the application mode.
+
+The serialized payload has a 1 MiB UTF-8 limit. Remote entries take priority because they cost extra network requests. Entries that do not fit require fresh reads after restart. A schema version, scope check, SHA-256 checksum and entry validation protect against accidental corruption. This assumes trusted device storage. The checksum cannot authenticate data against an attacker with write access. Missing, incompatible or invalid data causes cold scans. If storage is unavailable or full, sync can continue with in-memory hashes.
+
+Each preview and pre-apply scan still reads both listings. Newly transferred files may need a fresh read at the next scan because the saved metadata describes the state before mutation.
 
 - Desktop scans list each directory once and read up to four files at a time. Reuse requires matching native device and file IDs, size, modification and change times, and adapter modification time. Mobile and coarse or incomplete change timestamps force fresh hashing.
 - Remote scans list every included directory. Reuse requires matching path, file and parent IDs, size, modification time and exact [pCloud content hash](https://docs.pcloud.com/structures/metadata.html). The parser preserves 64-bit integer digits. New downloads require matching size and a subsequent metadata check. Batches allow three downloads and 24 MiB of declared file sizes combined. Larger files run alone. Full buffers, hashing copies and native transport overhead can exceed that budget.

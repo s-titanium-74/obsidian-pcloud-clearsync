@@ -3,6 +3,7 @@
 const assert = require("node:assert/strict");
 const { execFileSync } = require("node:child_process");
 const { createHash } = require("node:crypto");
+const { existsSync } = require("node:fs");
 const fs = require("node:fs/promises");
 const { tmpdir } = require("node:os");
 const { join, resolve } = require("node:path");
@@ -15,7 +16,7 @@ const signal = new AbortController().signal;
 const bytes = value => new TextEncoder().encode(value);
 const trialCount = Number(process.argv[3] ?? 3);
 const latency = Number(process.argv[4] ?? 2);
-const baseline = process.argv[2] ?? "c7768ea";
+const baseline = process.argv[2] ?? "dbede4b";
 const folderCount = Number(process.argv[5] ?? 5);
 const fileCount = 100;
 assert.ok(Number.isSafeInteger(trialCount) && trialCount > 0, "Trial count must be a positive integer");
@@ -26,9 +27,11 @@ assert.ok(Number.isSafeInteger(folderCount) && folderCount >= 1 && folderCount <
 class FileSystemAdapter {}
 
 function load(src) {
+  const modules = ["engine", "cloud", "local", "archive"];
+  if (existsSync(join(src, "scan-cache.ts"))) modules.push("scan-cache");
   const { outputFiles } = buildSync({
     stdin: {
-      contents: ["engine", "cloud", "local", "archive"].map(name => "export * from './" + name + "';").join("\n"),
+      contents: modules.map(name => "export * from './" + name + "';").join("\n"),
       resolveDir: src,
     },
     bundle: true, platform: "browser", format: "cjs", write: false,
@@ -205,22 +208,32 @@ const metricNames = [
 ];
 
 async function trial(implementation, temp) {
-  const { Engine, Cloud, Local, Archive } = implementation;
+  const { Engine, Cloud, Local, Archive, loadScans, saveScans } = implementation;
   const root = await fs.mkdtemp(join(temp, "vault-"));
   const counters = Object.fromEntries(metricNames.map(key => [key, 0]));
-  const adapter = Object.assign(new FileSystemAdapter(), vaultAdapter(root, counters));
-  const app = { vault: { adapter, configDir: ".obsidian" } };
+  // Keep only serialized values on the device across app restarts.
+  const storage = new Map();
+  const createApp = () => ({
+    vault: { adapter: Object.assign(new FileSystemAdapter(), vaultAdapter(root, counters)), configDir: ".obsidian" },
+    loadLocalStorage: key => storage.has(key) ? JSON.parse(storage.get(key)) : null,
+    saveLocalStorage: (key, value) => {
+      if (value === null) storage.delete(key);
+      else storage.set(key, JSON.stringify(value));
+    },
+  });
+  let app = createApp();
   const provider = new FakePcloud(counters, latency);
   const rootId = provider.folder(-1, "selected");
   const folders = new Map();
   const expected = new Map(initial);
-  const localCache = new Map();
-  const remoteCache = new Map();
   const session = { region: "EU", account: "1", token: "mock-token" };
   const remoteRoot = { id: rootId, path: "/selected" };
+  const scope = "benchmark-app:EU-1-" + rootId;
+  let scans;
   const originalFetch = global.fetch;
   global.fetch = provider.fetch.bind(provider);
   try {
+    const adapter = app.vault.adapter;
     await adapter.mkdir(".obsidian");
     for (const [path, data] of expected) {
       const [folder, name] = path.split("/");
@@ -235,9 +248,9 @@ async function trial(implementation, temp) {
     }
 
     const results = [];
-    for (const phase of ["cold", "warm", "one local edit"]) {
+    for (const phase of ["cold", "warm", "restart unchanged", "one local edit"]) {
       if (phase === "one local edit") {
-        await adapter.writeBinary(changedPath, edited);
+        await app.vault.adapter.writeBinary(changedPath, edited);
         const timestamp = new Date("2020-01-02T00:00:00Z");
         await fs.utimes(join(root, changedPath), timestamp, timestamp);
         expected.set(changedPath, edited);
@@ -245,11 +258,20 @@ async function trial(implementation, temp) {
       for (const key of metricNames) counters[key] = 0;
       const beforeMutations = provider.mutations;
       const started = performance.now();
-      // The plugin creates a new engine and stores for each sync; only the scan maps persist.
-      const archive = new Archive(app, "benchmark-vault:EU:1:" + rootId);
-      const local = new Local(app, undefined, localCache);
-      const remote = new Cloud(session, remoteRoot, undefined, undefined, remoteCache);
-      const engine = new Engine(local, remote, archive);
+      // Cold start and restart use a new in-memory scan state. A restart retains the device's
+      // serialized storage, vault contents, and pCloud contents. Loading the persisted scans is timed.
+      if (phase === "restart unchanged") {
+        scans = undefined;
+        app = createApp();
+      }
+      if (!scans) {
+        scans = loadScans ? await loadScans(app, scope) : { scope, local: new Map(), remote: new Map() };
+      }
+      const archive = new Archive(app, scope);
+      const local = new Local(app, undefined, scans.local);
+      const remote = new Cloud(session, remoteRoot, undefined, undefined, scans.remote);
+      const engine = new Engine(local, remote, archive, undefined,
+        saveScans ? syncSignal => saveScans(app, scans, syncSignal) : undefined);
       const plan = await engine.preview(false, signal);
       const previewMs = performance.now() - started;
       assert.deepEqual(plan.steps.map(step => [step.path, step.action]), paths.map(path => [
@@ -260,6 +282,19 @@ async function trial(implementation, temp) {
       await engine.apply(plan, true, 30, signal, () => {});
       const applyMs = performance.now() - applyStarted;
       results.push({ phase, previewMs, applyMs, totalMs: performance.now() - started, ...counters });
+
+      if (phase === "restart unchanged") {
+        if (loadScans) {
+          assert.ok(storage.size > 0, "The persistent cache must have been saved to device storage");
+          assert.equal(counters.downloads, 0);
+          // Files on coarse filesystems may require fresh hashing on each scan.
+          assert.equal(counters.localReads, 2 * (fileCount - scans.local.size));
+        } else {
+          // Older revisions without persistent scans must re-read unchanged content after restart.
+          assert.ok(counters.downloads >= fileCount);
+          assert.ok(counters.localReads >= fileCount);
+        }
+      }
 
       // Verify outcomes outside the timed operation and without extra network requests.
       const snapshot = await archive.snapshot();

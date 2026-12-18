@@ -8,9 +8,10 @@ import { Local } from "./local";
 import { ClearSyncSettingTab, pickRoot } from "./settings";
 import { showHistory, showSync } from "./sync-ui";
 import { safeMessage, SafeError } from "./errors";
-import type { Root, Session, SyncOptions, Triggers, ScanCache } from "./types";
+import type { Root, Session, SyncOptions, Triggers } from "./types";
 import { prepare, reviewOutcome, type SyncOutcome } from "./policy";
 import { SyncStatus } from "./status";
+import { clearScans, loadScans, saveScans, type ScanMaps } from "./scan-cache";
 import { schedule } from "./triggers";
 
 interface Preferences extends SyncOptions, Triggers {
@@ -63,7 +64,8 @@ export default class ClearSyncPlugin extends Plugin {
   private lifetime = new AbortController();
   private operation?: AbortController;
   busy = "";
-  private scans?: { scope: string; local: ScanCache; remote: ScanCache };
+  private scans?: ScanMaps;
+  private ignoreStoredScans = false;
   private tracker!: SyncStatus;
   private indicator?: HTMLElement;
   private triggerClock: { lastStart?: number } = {};
@@ -97,6 +99,10 @@ export default class ClearSyncPlugin extends Plugin {
       this.addCommand({ id, name, callback: () => { if (!life.signal.aborted) run(); } });
     command("show-status", "Show status", showStatus);
     command("sync", "Sync", () => this.sync());
+    command("clear-scan-cache", "Clear scan cache", () => this.run("Clearing scan cache", async () => {
+      this.resetScans();
+      this.notify("The next sync will recheck all file contents.");
+    }));
     command("history", "History and recovery", () => this.sync(true));
     command("cancel", "Cancel current operation", () => this.cancel());
     this.configureTriggers();
@@ -220,10 +226,16 @@ export default class ClearSyncPlugin extends Plugin {
     });
   }
 
+  private resetScans() {
+    this.scans = undefined;
+    this.ignoreStoredScans = true;
+    clearScans(this.app);
+  }
+
   connect() {
     return this.run("Approve access in the browser, then return to Obsidian", async signal => {
       await this.auth.connect(signal);
-      this.scans = undefined;
+      this.resetScans();
       this.notify(this.status());
     });
   }
@@ -231,7 +243,7 @@ export default class ClearSyncPlugin extends Plugin {
   disconnect() {
     return this.run("Disconnecting", async () => {
       this.auth.disconnect();
-      this.scans = undefined;
+      this.resetScans();
       this.notify("Local credentials cleared. Revoke the app separately in pCloud account settings.");
     });
   }
@@ -248,7 +260,7 @@ export default class ClearSyncPlugin extends Plugin {
       const root = await pickRoot(this.app, session, signal);
       if (!root || signal.aborted) return;
       await this.persist({ ...this.prefs, roots: { ...this.prefs.roots, [identity(session)]: root } });
-      this.scans = undefined;
+      this.resetScans();
     });
   }
 
@@ -261,10 +273,17 @@ export default class ClearSyncPlugin extends Plugin {
       const archive = new Archive(this.app, scope);
       if (history) return showHistory(this.app, archive, signal);
       if (this.scans?.scope !== scope) {
-        this.scans = { scope, local: new Map(), remote: new Map() };
+        if (this.scans) this.resetScans();
+        const maps = this.ignoreStoredScans ? { scope, local: new Map(), remote: new Map() }
+          : await loadScans(this.app, scope);
+        if (signal.aborted) return;
+        this.scans = maps;
+        this.ignoreStoredScans = false;
       }
-      const local = new Local(this.app, this.tracker, this.scans.local);
-      const engine = new Engine(local, new Cloud(session, root, path => local.excludes(path), requestUrl, this.scans.remote), archive, this.prefs);
+      const maps = this.scans;
+      const local = new Local(this.app, this.tracker, maps.local);
+      const cloud = new Cloud(session, root, path => local.excludes(path), requestUrl, maps.remote);
+      const engine = new Engine(local, cloud, archive, this.prefs, scanSignal => saveScans(this.app, maps, scanSignal));
       const tracker = this.tracker;
       const generation = tracker.begin(scope);
       let outcome: SyncOutcome = "cancelled";
