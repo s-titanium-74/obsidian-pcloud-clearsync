@@ -8,11 +8,11 @@ import { Local } from "./local";
 import { ClearSyncSettingTab, pickRoot } from "./settings";
 import { showHistory, showSync } from "./sync-ui";
 import { safeMessage, SafeError } from "./errors";
-import type { Root, Session } from "./types";
+import type { Root, Session, SyncOptions, Triggers } from "./types";
+import { prepare } from "./policy";
+import { schedule } from "./triggers";
 
-interface Preferences {
-  days: number;
-  preferLocal: boolean;
+interface Preferences extends SyncOptions, Triggers {
   roots: Record<string, Root>;
   results: Record<string, string>;
 }
@@ -23,7 +23,17 @@ function identity(session: Session) {
 
 function preferences(data: Partial<Preferences> | null): Preferences {
   const days = Number(data?.days);
+  const mode = data?.mode;
+  const policy = data?.policy;
+  const delay = Number(data?.delay), interval = Number(data?.interval);
   const settings: Preferences = {
+    // Existing vaults previously required confirmation for every change.
+    mode: mode === "auto" || mode === "semi" ? mode : data == null ? "semi" : "manual",
+    policy: policy === "local" || policy === "remote" || policy === "newest" || policy === "oldest"
+      ? policy : "ask",
+    startup: data?.startup === true, resume: data?.resume === true,
+    delay: Number.isInteger(delay) && delay >= 1 && delay <= 3600 ? delay : 0,
+    interval: Number.isInteger(interval) && interval >= 1 && interval <= 1440 ? interval : 0,
     days: Number.isInteger(days) && days >= 1 && days <= 3650 ? days : 30,
     preferLocal: data?.preferLocal === true, roots: {}, results: {},
   };
@@ -47,6 +57,7 @@ export default class ClearSyncPlugin extends Plugin {
   private lifetime = new AbortController();
   private operation?: AbortController;
   busy = "";
+  private stopTriggers?: () => void;
 
   async onload() {
     const life = this.lifetime = new AbortController();
@@ -61,10 +72,23 @@ export default class ClearSyncPlugin extends Plugin {
     command("sync", "Sync", () => this.sync());
     command("history", "History and recovery", () => this.sync(true));
     command("cancel", "Cancel current operation", () => this.cancel());
+    this.configureTriggers();
+  }
+
+  private configureTriggers(onLoad = true) {
+    this.stopTriggers?.();
+    this.stopTriggers = schedule(this.app, { ...this.prefs, startup: onLoad && this.prefs.startup }, () => {
+      if (this.lifetime.signal.aborted || this.operation) return;
+      try {
+        const session = this.auth.session();
+        if (session && this.root(session)) void this.sync(false, true);
+      } catch (error) { this.notify(safeMessage(error)); }
+    }, () => !!this.operation);
   }
 
   onunload() {
     this.lifetime.abort();
+    this.stopTriggers?.();
     this.cancel();
     this.notice?.hide();
   }
@@ -114,8 +138,13 @@ export default class ClearSyncPlugin extends Plugin {
     this.prefs = next;
   }
 
-  update(values: Partial<Pick<Preferences, "days" | "preferLocal">>) {
-    return this.run("Saving settings", () => this.persist({ ...this.prefs, ...values }));
+  update(values: Partial<SyncOptions & Triggers>) {
+    return this.run("Saving settings", async () => {
+      await this.persist(preferences({ ...this.prefs, ...values }));
+      if (!this.lifetime.signal.aborted && ["startup", "resume", "delay", "interval"].some(k => k in values)) {
+        this.configureTriggers(false);
+      }
+    });
   }
 
   connect() {
@@ -147,8 +176,8 @@ export default class ClearSyncPlugin extends Plugin {
     });
   }
 
-  sync(history = false) {
-    return this.run(history ? "History and recovery" : "Manual sync", async signal => {
+  sync(history = false, scheduled = false) {
+    return this.run(history ? "History and recovery" : scheduled ? "Scheduled sync" : "Sync", async signal => {
       const session = this.session();
       const root = this.root(session);
       if (!root) throw new SafeError("Choose a pCloud folder in ClearSync settings first.");
@@ -159,8 +188,18 @@ export default class ClearSyncPlugin extends Plugin {
       const engine = new Engine(local, new Cloud(session, root, path => local.excludes(path), requestUrl), archive);
       let last = "";
       try {
-        await showSync(this.app, root, engine, this.prefs.preferLocal, this.prefs.days, signal,
-          message => { last = new Date().toISOString() + " " + message; });
+        if (scheduled) {
+          const review = await prepare(engine, this.prefs, signal, () => {});
+          const pending = review.plan?.steps.some(step => step.action !== "skip");
+          last = new Date().toISOString() + " " + review.status;
+          if (pending) this.notify(review.status + " Run ClearSync: Sync to review.");
+        } else {
+          await showSync(this.app, root, engine, this.prefs, signal,
+            message => { last = new Date().toISOString() + " " + message; });
+        }
+      } catch (error) {
+        last = new Date().toISOString() + " " + (signal.aborted ? "Sync cancelled." : safeMessage(error));
+        throw error;
       } finally {
         if (last) await this.persist({ ...this.prefs, results: { ...this.prefs.results, [scope]: last } });
       }

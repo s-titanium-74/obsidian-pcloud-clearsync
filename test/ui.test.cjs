@@ -26,37 +26,103 @@ function setup() {
   return {...ui, nodes, button: name => nodes.find(n => n.text === name)};
 }
 
-test("large previews show conflict and deletion decisions and require separate confirmation", async () => {
+const options = { mode:"manual", policy:"ask", preferLocal:false, days:30 };
+const version = {hash:"abc", size:8, mtime:1000};
+
+test("manual review shows decisions and text comparison, and requires confirmation for current large selection", async () => {
   const {showSync, nodes, button} = setup();
   const results = [];
-  const plan = {large:true, steps:[
-    {path:"a.md", action:"delete-local", reason:"Removed remotely"},
-    {path:"b.md", action:"upload", reason:"Newer local edit", conflict:true},
+  const plan = {large:true, baselineSize:4, steps:[
+    {path:"a.md", local:version, action:"delete-local", reason:"Removed remotely", conflict:false},
+    {path:"b.md", local:version, remote:version, action:"upload", reason:"Newer local edit", conflict:true},
+    {path:"c.md", remote:version, action:"delete-remote", reason:"Removed locally", conflict:false},
   ]};
   const engine = {
     preview: async () => plan,
-    async apply(reviewed, confirmed, days, signal, progress) {
+    async apply(reviewed, confirmed, days, signal, progress, choices) {
       assert.equal(reviewed, plan);
       assert.equal(confirmed, true);
       assert.equal(days, 30);
       assert.equal(signal.aborted, false);
-      progress({done:1, total:2, path:"b.md"});
+      assert.equal(choices.get("b.md"), "remote");
+      progress({done:1, total:3, path:"b.md"});
+    },
+    async compare(reviewed, path) {
+      assert.equal(reviewed, plan);
+      assert.equal(path, "b.md");
+      return {local:"same\nlocal line", remote:"same\nremote line"};
     },
   };
-  const done = showSync({}, {id:1, path:"/test"}, engine, false, 30,
+  const done = showSync({}, {id:1, path:"/test"}, engine, options,
     new AbortController().signal, status => results.push(status));
   await tick();
-  assert.ok(button("Delete local — Removed remotely"));
-  assert.ok(button("Upload · Conflict — Newer local edit"));
+  assert.ok(button("Suggested: Delete local — Removed remotely"));
+  assert.ok(button("Suggested: Upload · Conflict — Newer local edit"));
+  const selects = nodes.filter(n => n.tag === "select");
+  assert.equal(selects[1].value, "defer");
+  assert.ok(button("Restore local version to pCloud"));
+  assert.ok(button("Restore pCloud version to local"));
+  button("Compare text").onclick();
+  await tick();
+  assert.ok(button("- local line"));
+  assert.ok(button("+ remote line"));
   const apply = button("Apply plan");
   assert.ok(apply.disabled);
   const confirm = nodes.find(n => n.tag === "input");
   confirm.checked = true;
   confirm.onchange();
   assert.equal(apply.disabled, false);
+  button("Use pCloud").onclick();
+  assert.equal(selects[1].value, "remote");
+  assert.equal(apply.disabled, true);
+  confirm.checked = true;
+  confirm.onchange();
   apply.onclick();
   await tick();
-  assert.deepEqual(results, ["Sync completed."]);
+  assert.equal(results.at(-1), "Sync completed.");
+  button("Close").onclick();
+  await done;
+});
+
+test("deferring a large deletion can remove confirmation and preserves pending choices", async () => {
+  const {showSync, nodes, button} = setup();
+  const results = [];
+  const plan = {large:true, baselineSize:2, steps:[
+    {path:"a.md", local:version, action:"delete-local", reason:"Removed remotely"},
+    {path:"b.md", remote:version, action:"delete-remote", reason:"Removed locally"},
+  ]};
+  const engine = {preview: async () => plan, async apply(_, confirmed, _days, _signal, _progress, choices) {
+    assert.equal(confirmed, false);
+    assert.equal(choices.get("a.md"), "defer");
+  }};
+  const done = showSync({}, {id:1,path:"/test"}, engine, options, new AbortController().signal,
+    status => results.push(status));
+  await tick();
+  const apply = button("Apply plan");
+  assert.ok(apply.disabled);
+  const select = nodes.find(n => n.tag === "select");
+  select.value = "defer";
+  select.onchange();
+  assert.equal(apply.disabled, false);
+  apply.onclick();
+  await tick();
+  assert.equal(results.at(-1), "Sync completed with 1 deferred changes pending.");
+  button("Close").onclick();
+  await done;
+});
+
+test("automatic run displays completion without presenting an Apply button", async () => {
+  const {showSync, button} = setup();
+  let applied = 0;
+  const results = [];
+  const plan = {large:false, steps:[{path:"new.md", local:version, action:"upload", reason:"New local file"}]};
+  const engine = {preview:async () => plan, apply:async () => {applied++;}};
+  const done = showSync({}, {id:1,path:"/test"}, engine, {...options, mode:"auto"}, new AbortController().signal,
+    status => results.push(status));
+  await tick();
+  assert.equal(applied, 1);
+  assert.equal(button("Apply plan"), undefined);
+  assert.equal(results.at(-1), "Applied 1 change.");
   button("Close").onclick();
   await done;
 });
@@ -69,7 +135,7 @@ test("unloading mid-preview aborts work, waits for settlement and never offers A
     scanSignal = signal;
     return new Promise(resolve => {release = resolve;});
   }};
-  const done = showSync({}, {id:1, path:"/test"}, engine, false, 30, life.signal, () => {});
+  const done = showSync({}, {id:1, path:"/test"}, engine, options, life.signal, () => {});
   await tick();
   life.abort();
   assert.ok(scanSignal.aborted);

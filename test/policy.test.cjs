@@ -1,0 +1,110 @@
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const load = require("./load.cjs");
+const { prepare } = load("policy");
+const { Engine } = load("engine");
+const { version } = load("paths");
+const signal = new AbortController().signal;
+const noProgress = () => {};
+const defaults = { mode: "semi", policy: "ask", days: 30, preferLocal: false };
+
+class Store {
+  files = new Map();
+  put(path, text, time = 1000) { this.files.set(path, { data: new TextEncoder().encode(text), time }); }
+  text(path) { return new TextDecoder().decode(this.files.get(path).data); }
+  async scan() {
+    const results = new Map();
+    for (const [path, {data, time}] of this.files) results.set(path, await version(data, time));
+    return results;
+  }
+  async read(path) { return this.files.get(path)?.data ?? null; }
+  async write(path, data) { this.files.set(path, {data, time: 1000}); }
+  async remove(path) { this.files.delete(path); }
+}
+
+function setup() {
+  const local = new Store(), remote = new Store();
+  const archive = {
+    scope: "example", state: new Map(), backups: [], housekeeping: [], history: [],
+    async snapshot() { return new Map(this.state); },
+    async save(state) { this.state = new Map(state); },
+    async backup(path, data) {
+      this.backups.push([path, new TextDecoder().decode(data)]);
+      return "backup";
+    },
+    async prune(days) { this.housekeeping.push(days); },
+    async record(entry) { this.history.push(entry); },
+  };
+  const engine = new Engine(local, remote, archive);
+  const run = (options = {}) => prepare(engine, {...defaults, ...options}, signal, noProgress);
+  return { local, remote, archive, engine, run };
+}
+
+test("semi applies independent changes, holds conflicts across runs and supports manual recovery", async () => {
+  const {local, remote, archive, engine, run} = setup();
+  local.put("a.md", "old");
+  remote.put("b.md", "before");
+  await run();
+  const old = archive.state.get("a.md");
+  local.put("a.md", "A", 5000);
+  remote.put("a.md", "B");
+  local.put("b.md", "after");
+  const first = await run({days:17});
+  assert.equal(first.choices.get("a.md"), "defer");
+  assert.equal(remote.text("b.md"), "after");
+  assert.deepEqual(archive.backups, [["b.md", "before"]]);
+  assert.deepEqual(archive.housekeeping, [30, 17]);
+  assert.deepEqual(archive.state.get("a.md"), old);
+  const retry = await run();
+  assert.equal(retry.choices.get("a.md"), "defer");
+  assert.equal(retry.plan.steps.find(s => s.path === "a.md").conflict, true);
+  retry.choices.set("a.md", "remote");
+  await engine.apply(retry.plan, false, 30, signal, noProgress, retry.choices);
+  assert.equal(local.text("a.md"), "B");
+  assert.deepEqual(archive.backups.at(-1), ["a.md", "A"]);
+  assert.equal((await run()).plan, undefined);
+});
+
+test("automatic policies back up losing bytes, ties and missing times wait for review", async () => {
+  for (const [policy, localTime, remoteTime, winner] of [
+    ["local",1000,2000,"L"], ["remote",2000,1000,"R"], ["ask",1000,2000,null],
+    ["newest",1000,2000,"R"], ["newest",3000,2000,"L"], ["oldest",3000,1000,"R"],
+    ["oldest",1000,2000,"L"], ["newest",1100,1900,null], ["oldest",null,1000,null],
+  ]) {
+    const {local,remote,archive,run} = setup();
+    local.put("conflict","L",localTime);
+    remote.put("conflict","R",remoteTime);
+    const review = await run({mode:"auto",policy});
+    assert.equal(local.text("conflict"), winner ?? "L");
+    assert.equal(remote.text("conflict"), winner ?? "R");
+    assert.deepEqual(archive.backups, winner ? [["conflict", winner === "L" ? "R" : "L"]] : []);
+    assert.equal(!!review.plan, !winner);
+    assert.deepEqual(archive.housekeeping, [30]);
+  }
+});
+
+test("manual and large runs stop before housekeeping and writes in every policy", async () => {
+  const {local,remote,archive,run} = setup();
+  local.put("one","1");
+  assert.ok((await run({mode:"manual"})).plan);
+  for(let n=0;n<19;n++) local.put(String(n),"two");
+  for (const mode of ["manual","semi","auto"]) {
+    assert.ok((await run({mode,policy:"local"})).plan.large);
+  }
+  assert.equal(remote.files.size,0);
+  assert.equal(archive.housekeeping.length,0);
+});
+
+test("automatic deletion stops on failed backup, edits beat deletions in policy mode", async () => {
+  const {local,remote,archive,run} = setup();
+  local.put("a","original");
+  await run();
+  local.files.delete("a");
+  archive.backup = async () => { throw Error("full"); };
+  await assert.rejects(run({mode:"auto"}), /full/);
+  assert.equal(remote.text("a"),"original");
+  remote.put("a","edited");
+  assert.equal((await run()).choices.get("a"),"defer");
+  await run({mode:"auto",policy:"local"});
+  assert.equal(local.text("a"),"edited");
+});

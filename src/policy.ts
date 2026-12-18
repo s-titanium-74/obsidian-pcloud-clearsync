@@ -1,0 +1,62 @@
+import type { Engine } from "./engine";
+import type { Choice, Plan, Progress, Step, SyncOptions } from "./types";
+
+export interface Review {
+  plan?: Plan;
+  choices: Map<string, Choice>;
+  status: string;
+}
+
+function decision(step: Step, options: SyncOptions): Choice {
+  if (options.mode !== "auto") return "defer";
+  // The only conflict with a missing side is an edit versus a deletion.
+  if (!step.local || !step.remote) return "planned";
+  const policy = options.policy;
+  if (policy === "local" || policy === "remote") return policy;
+  if (policy !== "newest" && policy !== "oldest") return "defer";
+  const a = step.local.mtime, b = step.remote.mtime;
+  if (a === null || b === null || !Number.isFinite(a) || !Number.isFinite(b) ||
+      a <= 0 || b <= 0 || Math.floor(a / 1000) === Math.floor(b / 1000)) return "defer";
+  return (a > b) === (policy === "newest") ? "local" : "remote";
+}
+
+function choicesFor(plan: Plan, options: SyncOptions) {
+  const choices = new Map<string, Choice>();
+  for (const step of plan.steps) {
+    if (step.conflict) choices.set(step.path, decision(step, options));
+  }
+  return choices;
+}
+
+// Both foreground and scheduled runs enter through this gate. Only the
+// foreground review can confirm a large plan or resolve a deferred path.
+export async function prepare(engine: Engine, options: SyncOptions, signal: AbortSignal,
+  progress: (p: Progress) => void): Promise<Review> {
+  const plan = await engine.preview(options.preferLocal, signal);
+  const choices = choicesFor(plan, options);
+  const changes = plan.steps.filter(step => step.action !== "skip");
+  if (options.mode === "manual" || plan.large) {
+    const status = plan.large ? "Large sync paused. Review all changes." :
+      changes.length ? "Review the planned changes before syncing." : "No changes to apply.";
+    return { plan, choices, status };
+  }
+
+  const pending = changes.filter(step => choices.get(step.path) === "defer").length;
+  const count = changes.length - pending;
+  // Apply even when files agree to checkpoint new matches and prune expired
+  // backups. A deferred path retains its previous baseline.
+  await engine.apply(plan, false, options.days, signal, progress, choices);
+  const status = count ? "Applied " + count + (count === 1 ? " change." : " changes.") : "No changes applied.";
+  if (!pending) return { choices, status };
+
+  // Never reuse a consumed plan. Re-read the remaining conflicts and show
+  // any changes that arrived during the run without auto-applying them.
+  const next = await engine.preview(options.preferLocal, signal);
+  const remaining = next.steps.filter(step => step.action !== "skip");
+  if (!remaining.length) return { choices: new Map(), status };
+  return {
+    plan: next,
+    choices: new Map(remaining.map(step => [step.path, "defer" as const])),
+    status: status + " Pending review: " + remaining.length + ".",
+  };
+}

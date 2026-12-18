@@ -2,7 +2,7 @@ const {test} = require("node:test");
 const assert = require("node:assert/strict");
 const load = require("./load.cjs");
 globalThis.crypto ??= require("node:crypto").webcrypto;
-const {Engine} = load("engine");
+const {Engine, requiresConfirmation} = load("engine");
 const {version, registerPath, validateCombined, validatePath} = load("paths");
 const signal = new AbortController().signal;
 const bytes = str => new TextEncoder().encode(str);
@@ -35,7 +35,7 @@ const setup = () => {
             return "backup";
         },
         async record(entry) { this.events.push(entry); },
-        async prune() {},
+        async prune() { this.prunes = (this.prunes ?? 0) + 1; },
     };
     return {local, remote, archive, engine: new Engine(local, remote, archive)};
 };
@@ -205,4 +205,126 @@ test("local store stages writes, verifies expected contents, and excludes settin
     await assert.rejects(local.write("SETTINGS/a.md",bytes("private"),undefined,signal), /Excluded/);
     await fs.symlink(abs("settings/config.json"),abs("link.md"));
     await assert.rejects(local.scan(signal), /Symbolic links/);
+});
+
+
+test("deferred paths retain the prior baseline while independent changes reconcile first", async () => {
+    const {local, remote, archive, engine} = setup();
+    await local.set("a-conflict.md", "original");
+    await apply(engine, await engine.preview(false, signal));
+    const prior = archive.baseline.get("a-conflict.md");
+    await local.set("a-conflict.md", "local edit");
+    await remote.set("a-conflict.md", "remote edit");
+    await local.set("z-independent.md", "new");
+    const preview = await engine.preview(false,signal);
+    await engine.apply(preview,false,30,signal,()=>{},new Map([["a-conflict.md","defer"]]));
+    assert.deepEqual(archive.baseline.get("a-conflict.md"),prior);
+    assert.ok(archive.baseline.has("z-independent.md"));
+    assert.equal(new TextDecoder().decode(await remote.read("a-conflict.md")),"remote edit");
+    const next = await engine.preview(false,signal);
+    assert.equal(next.steps.find(s=>s.path==="a-conflict.md").conflict,true);
+    await local.set("b-independent.md","more");
+    const selected = await engine.preview(false,signal);
+    await engine.apply(selected,false,30,signal,()=>{},new Map([["a-conflict.md","local"]]));
+    const writes = archive.events.filter(e=>e.outcome!=="skip").slice(-2);
+    assert.deepEqual(writes.map(e=>e.path),["b-independent.md","a-conflict.md"]);
+    assert.ok(archive.backups.some(([path,value])=>path==="a-conflict.md" && value==="remote edit"));
+});
+
+test("manual redirect can reverse an ordinary overwrite or deletion and preserves losing content", async () => {
+    const {local,remote,archive,engine} = setup();
+    await local.set("overwrite.md","before");
+    await local.set("restore.md","keep");
+    await apply(engine,await engine.preview(false,signal));
+    await local.set("overwrite.md","local edit");
+    remote.files.delete("restore.md");
+    const plan = await engine.preview(false,signal);
+    await engine.apply(plan,false,30,signal,()=>{},new Map([["overwrite.md","remote"],["restore.md","local"]]));
+    assert.equal(new TextDecoder().decode(await local.read("overwrite.md")),"before");
+    assert.equal(new TextDecoder().decode(await remote.read("restore.md")),"keep");
+    assert.deepEqual(archive.backups,[["overwrite.md","local edit"]]);
+});
+
+test("cannot choose absent side for new files or concurrent edits; validates private preview", async () => {
+    const {local,remote,engine} = setup();
+    await local.set("edit.md","prior");
+    await apply(engine,await engine.preview(false,signal));
+    await local.set("edit.md","new");
+    remote.files.delete("edit.md");
+    await local.set("first.md","new");
+    const plan = await engine.preview(false,signal);
+    for (const file of ["first.md","edit.md"]) {
+        // Caller-visible data must not disable the private precondition.
+        plan.steps.find(s=>s.path===file).action="delete-local";
+        await assert.rejects(engine.apply(plan,false,30,signal,()=>{},new Map([[file,"remote"]])),/missing file/);
+    }
+    await assert.rejects(engine.apply(plan,false,30,signal,()=>{},new Map([["absent.md","defer"]])),/does not belong/);
+    await engine.apply(plan,false,30,signal,()=>{});
+    assert.equal(new TextDecoder().decode(await remote.read("first.md")),"new");
+    assert.equal(new TextDecoder().decode(await remote.read("edit.md")),"new");
+});
+
+test("confirmation follows selected mutation count and selection is captured before async work",async () => {
+    const {local, remote, archive, engine} = setup();
+    for(let i=0;i<20;i++) await local.set(String(i),"new");
+    const plan = await engine.preview(false,signal);
+    const choices = new Map([["0","defer"]]);
+    assert.equal(plan.large,true);
+    assert.equal(requiresConfirmation(plan,choices),false);
+    const syncing = engine.apply(plan,false,30,signal,()=>{},choices);
+    choices.clear();
+    await syncing;
+    assert.equal(remote.files.size,19);
+    assert.ok(!archive.baseline.has("0"));
+    // All deferred still performs retention housekeeping.
+    const pending = await engine.preview(false,signal);
+    const before = archive.prunes;
+    await engine.apply(pending,false,30,signal,()=>{},new Map([["0","defer"]]));
+    assert.equal(archive.prunes,before+1);
+});
+
+test("deletion percentage threshold follows selected actions", async () => {
+    const {local,remote,engine} = setup();
+    for(let i=0;i<8;i++) await local.set(String(i),"new");
+    await apply(engine,await engine.preview(false,signal));
+    local.files.delete("0");
+    local.files.delete("1");
+    const plan = await engine.preview(false,signal);
+    assert.equal(requiresConfirmation(plan,new Map()),true);
+    const choices = new Map([["0","remote"]]);
+    assert.equal(requiresConfirmation(plan,choices),false);
+    await engine.apply(plan,false,30,signal,()=>{},choices);
+    assert.ok(local.files.has("0"));
+    assert.ok(!remote.files.has("1"));
+});
+
+test("comparison checks eligible size, type, encoding and private preconditions", async () => {
+    const {local,remote,engine,archive} = setup();
+    for(const path of ["note.md","image.png","large.txt","invalid.txt"]) {
+        await local.set(path,"L");
+        await remote.set(path,"R");
+    }
+    await local.set("large.txt","x".repeat(65537));
+    local.files.get("invalid.txt").data = new Uint8Array([255]);
+    const plan = await engine.preview(false,signal);
+    assert.deepEqual(await engine.compare(plan,"note.md",signal),{local:"L",remote:"R"});
+    for(const path of ["image.png","large.txt","invalid.txt","absent.md"]) {
+        await assert.rejects(engine.compare(plan,path,signal),/Text comparison/);
+    }
+    await local.set("note.md","changed");
+    await assert.rejects(engine.compare(plan,"note.md",signal),/changed/);
+    assert.equal(archive.baseline.size,0);
+});
+
+test("cancellation of a selected sync leaves deferred and unapplied paths untouched",async () => {
+    const {local,remote,engine,archive} = setup();
+    await local.set("a.md","new");
+    await local.set("b.md","new");
+    const plan = await engine.preview(false,signal);
+    const cancel = new AbortController();
+    await assert.rejects(engine.apply(plan,false,30,cancel.signal,progress=>{
+        if(progress.path==="b.md") cancel.abort();
+    },new Map([["a.md","defer"]])),/cancelled/);
+    assert.equal(remote.files.size,0);
+    assert.equal(archive.baseline.size,0);
 });

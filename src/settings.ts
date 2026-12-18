@@ -3,7 +3,7 @@ import type ClearSyncPlugin from "./main";
 import { Cloud } from "./cloud";
 import { safeMessage } from "./errors";
 import { APP_KEY } from "./key";
-import type { Root, Session } from "./types";
+import type { Mode, Policy, Root, Session } from "./types";
 
 export function pickRoot(app: App, session: Session, signal: AbortSignal): Promise<Root | undefined> {
   return new Promise(resolve => {
@@ -99,16 +99,57 @@ export class ClearSyncSettingTab extends PluginSettingTab {
     if (connected) {
       new Setting(el).setName("Sync folder").setDesc("The displayed path is from the last selection. Sync follows the folder ID.")
         .addButton(b => b.setButtonText("Choose").onClick(() => plugin.choose()));
-      new Setting(el).setName("Manual sync").setDesc("Review changes before applying them.")
+      new Setting(el).setName("Sync").setDesc("Run a sync using the selected application mode.")
         .addButton(b => b.setCta().setButtonText("Sync").onClick(() => plugin.sync()))
         .addButton(b => b.setButtonText("History and recovery").onClick(() => plugin.sync(true)));
     }
-    new Setting(el).setName("Prefer this device")
-      .setDesc("Use this device when modification times tie or cannot be compared. Otherwise pCloud wins ties.")
-      .addToggle(t => t.setValue(plugin.prefs.preferLocal).onChange(preferLocal => plugin.update({ preferLocal })));
+    new Setting(el).setName("Application mode")
+      .setDesc("Choose how sync plans are applied. Large runs always require review.")
+      .addDropdown(dropdown => dropdown.addOptions({
+        manual: "Manual review",
+        semi: "Automatic non-conflicts",
+        auto: "Automatic conflict policy",
+      }).setValue(plugin.prefs.mode).onChange(value => plugin.update({ mode: value as Mode })));
+    new Setting(el).setName("Automatic conflict policy")
+      .setDesc("Used in automatic policy mode. Equal or unknown timestamps defer newest and oldest decisions. An edit takes precedence over a deletion.")
+      .addDropdown(dropdown => dropdown.addOptions({
+        ask: "Ask (review conflicts)",
+        local: "Prefer this device",
+        remote: "Prefer pCloud",
+        newest: "Newest modification time",
+        oldest: "Oldest modification time",
+      }).setValue(plugin.prefs.policy).onChange(value => plugin.update({ policy: value as Policy })));
+    new Setting(el).setName("Sync on startup")
+      .setDesc("Trigger when this vault is ready.")
+      .addToggle(toggle => toggle.setValue(plugin.prefs.startup).onChange(startup => plugin.update({ startup })));
+    new Setting(el).setName("Sync on foreground")
+      .setDesc("Trigger when Obsidian returns to the foreground.")
+      .addToggle(toggle => toggle.setValue(plugin.prefs.resume).onChange(resume => plugin.update({ resume })));
+    let delay = String(plugin.prefs.delay);
+    let interval = String(plugin.prefs.interval);
+    const changes = new Setting(el).setName("File change delay (seconds)")
+      .setDesc("Wait after the last eligible vault change. Enter 0 to disable, or 1–3600 seconds.")
+      .addText(input => input.setValue(delay).onChange(value => { delay = value; }))
+      .addButton(button => button.setButtonText("Save").onClick(() => {
+        if (!/^\d+$/.test(delay) || +delay > 3600) {
+          changes.setDesc("Enter a whole number from 0 to 3600.");
+          return;
+        }
+        void plugin.update({ delay: +delay });
+      }));
+    const periodic = new Setting(el).setName("Sync interval (minutes)")
+      .setDesc("Trigger periodically while the vault is open. Enter 0 to disable, or 1–1440 minutes.")
+      .addText(input => input.setValue(interval).onChange(value => { interval = value; }))
+      .addButton(button => button.setButtonText("Save").onClick(() => {
+        if (!/^\d+$/.test(interval) || +interval > 1440) {
+          periodic.setDesc("Enter a whole number from 0 to 1440.");
+          return;
+        }
+        void plugin.update({ interval: +interval });
+      }));
     let days = String(plugin.prefs.days);
     const retention = new Setting(el).setName("Local backup retention (days)")
-      .setDesc("1–3650 days. Expired backups can be removed during manual sync.")
+      .setDesc("1–3650 days. Expired backups can be removed during sync in any application mode.")
       .addText(t => t.setValue(days).onChange(value => { days = value; }))
       .addButton(b => b.setButtonText("Save").onClick(() => {
         if (!/^\d+$/.test(days) || +days < 1 || +days > 3650) {

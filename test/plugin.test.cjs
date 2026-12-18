@@ -39,6 +39,7 @@ function fixture() {
     setName() { return this; }
     setDesc() { return this; }
     addButton(make) { make(this); return this; }
+    addDropdown() { return this; }
     addToggle() { return this; }
     addText() { return this; }
     setButtonText(label) { this.label = label; return this; }
@@ -133,4 +134,27 @@ test("credential errors never echo underlying exception text", async () => {
   plugin.app.secretStorage.getSecret = () => { throw Error("private data"); };
   assert.doesNotMatch(plugin.status(), /private data/);
   assert.match(plugin.status(), /SecretStorage/);
+});
+
+test("new installs start semi-automatic, saved settings migrate to manual and preserve choices", async () => {
+  const {plugin} = fixture();
+  await plugin.onload();
+  assert.equal(plugin.prefs.mode, "semi");
+  assert.equal(plugin.prefs.policy, "ask");
+  assert.equal(plugin.prefs.interval, 0);
+  assert.equal(plugin.prefs.startup, false);
+  plugin.onunload();
+  plugin.saved = {days: 16, preferLocal:true, roots:{"app:US-12":{id:2,path:"/folder"}}};
+  await plugin.onload();
+  assert.equal(plugin.prefs.mode,"manual");
+  assert.equal(plugin.prefs.days,16);
+  assert.equal(plugin.prefs.preferLocal,true);
+  assert.equal(plugin.prefs.roots["app:US-12"].id,2);
+  await plugin.update({mode:"auto", policy:"oldest"});
+  plugin.onunload();
+  await plugin.onload();
+  assert.equal(plugin.prefs.mode,"auto");
+  assert.equal(plugin.prefs.policy,"oldest");
+  assert.equal(plugin.prefs.days,16);
+  plugin.onunload();
 });
