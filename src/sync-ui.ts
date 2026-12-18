@@ -11,6 +11,7 @@ class OperationModal extends Modal {
   private finish!: () => void;
   private pending: Promise<void> = Promise.resolve();
   private closed = false;
+  private closeTimer?: ReturnType<typeof setTimeout>;
   private parentAbort = () => this.close();
 
   constructor(app: App, private parentSignal: AbortSignal, private render: (modal: OperationModal) => void) {
@@ -30,8 +31,16 @@ class OperationModal extends Modal {
 
   get active(): boolean { return !this.closed && !this.controller.signal.aborted; }
 
+  closeAfterSuccess(): void {
+    if (!this.active || this.closeTimer !== undefined) return;
+    this.closeTimer = setTimeout(() => {
+      if (this.active) this.close();
+    }, 1200);
+  }
+
   onClose(): void {
     this.closed = true;
+    clearTimeout(this.closeTimer);
     this.controller.abort();
     this.parentSignal.removeEventListener("abort", this.parentAbort);
     this.contentEl.empty();
@@ -53,9 +62,16 @@ function description(info: Version | undefined): string {
   return `${size} · ${date}`;
 }
 
-function lineDiff(local: string, remote: string): Array<{ mark: string; text: string }> | null {
-  const a = local.split("\n");
-  const b = remote.split("\n");
+type DiffLine = {
+  mark: " " | "-" | "+";
+  text: string;
+  local?: number;
+  remote?: number;
+};
+
+function lineDiff(local: string, remote: string): DiffLine[] | null {
+  const a = local ? local.split("\n") : [];
+  const b = remote ? remote.split("\n") : [];
   // Limit the quadratic comparison on mobile. For longer documents, show each side in full.
   if (a.length > 400 || b.length > 400) return null;
   const lengths = Array.from({ length: a.length + 1 }, () => new Uint16Array(b.length + 1));
@@ -64,19 +80,89 @@ function lineDiff(local: string, remote: string): Array<{ mark: string; text: st
       lengths[i][j] = a[i] === b[j] ? 1 + lengths[i + 1][j + 1] : Math.max(lengths[i + 1][j], lengths[i][j + 1]);
     }
   }
-  const lines: Array<{ mark: string; text: string }> = [];
+  const lines: DiffLine[] = [];
   let i = 0, j = 0;
   while (i < a.length || j < b.length) {
     if (i < a.length && j < b.length && a[i] === b[j]) {
-      lines.push({ mark: " ", text: a[i++] });
-      j++;
+      lines.push({ mark: " ", text: a[i], local: ++i, remote: ++j });
     } else if (j === b.length || (i < a.length && lengths[i + 1][j] >= lengths[i][j + 1])) {
-      lines.push({ mark: "-", text: a[i++] });
+      lines.push({ mark: "-", text: a[i], local: ++i });
     } else {
-      lines.push({ mark: "+", text: b[j++] });
+      lines.push({ mark: "+", text: b[j], remote: ++j });
     }
   }
   return lines;
+}
+
+function renderComparison(pane: HTMLElement, local: string, remote: string): void {
+  const lines = lineDiff(local, remote);
+  const legend = pane.createDiv();
+  legend.style.position = "sticky";
+  legend.style.top = "0";
+  legend.style.zIndex = "1";
+  legend.style.padding = "0.5em 0.7em";
+  legend.style.backgroundColor = "var(--background-secondary)";
+  legend.style.borderBottom = "1px solid var(--background-modifier-border)";
+  legend.style.fontSize = "var(--font-ui-small)";
+  legend.createEl("strong", { text: "Text comparison" });
+  if (lines) {
+    const removed = lines.filter(line => line.mark === "-").length;
+    const added = lines.filter(line => line.mark === "+").length;
+    const counts = legend.createDiv();
+    counts.style.display = "flex";
+    counts.style.flexWrap = "wrap";
+    counts.style.gap = "0.2em 0.8em";
+    counts.createEl("span", { text: `− Local only (${removed})` }).style.color = "var(--text-error)";
+    counts.createEl("span", { text: `+ pCloud only (${added})` }).style.color = "var(--text-success)";
+    counts.createEl("span", { text: "Unmarked lines match" });
+    const columns = legend.createEl("div", { text: "Line numbers · Local | pCloud" });
+    columns.style.color = "var(--text-muted)";
+    for (const line of lines) {
+      const row = pane.createDiv();
+      row.style.display = "grid";
+      row.style.gridTemplateColumns = "3ch 3ch minmax(0, 1fr)";
+      row.style.columnGap = "0.5ch";
+      row.style.padding = "0.1em 0.4em";
+      row.style.fontFamily = "var(--font-monospace)";
+      row.style.fontSize = "0.88em";
+      row.style.lineHeight = "1.5";
+      row.style.backgroundColor = "var(--background-primary)";
+      if (line.mark !== " ") {
+        const color = line.mark === "-" ? "var(--text-error)" : "var(--text-success)";
+        row.style.backgroundColor = `color-mix(in srgb, ${color} 12%, var(--background-primary))`;
+        row.style.boxShadow = `inset 2px 0 ${color}`;
+      }
+      for (const [name, number] of [["Local", line.local], ["pCloud", line.remote]] as const) {
+        const gutter = row.createEl("span", {
+          text: number === undefined ? "" : String(number),
+          attr: { "aria-label": number === undefined ? `No ${name} line` : `${name} line ${number}` },
+        });
+        gutter.style.textAlign = "right";
+        gutter.style.color = "var(--text-muted)";
+        gutter.style.userSelect = "none";
+      }
+      const contents = row.createEl("span", { text: `${line.mark} ${line.text}` });
+      contents.style.whiteSpace = "pre-wrap";
+      contents.style.overflowWrap = "anywhere";
+      contents.style.paddingLeft = "2ch";
+      contents.style.textIndent = "-2ch";
+    }
+  } else {
+    legend.createEl("div", { text: "Long text. Complete versions shown below." });
+    for (const [name, contents] of [["Local", local], ["pCloud", remote]]) {
+      const section = pane.createDiv();
+      section.style.padding = "0.6em";
+      section.style.borderBottom = "1px solid var(--background-modifier-border)";
+      section.createEl("strong", { text: name });
+      const text = section.createEl("pre", { text: contents });
+      text.style.whiteSpace = "pre-wrap";
+      text.style.overflowWrap = "anywhere";
+      text.style.fontFamily = "var(--font-monospace)";
+      text.style.fontSize = "0.88em";
+      text.style.lineHeight = "1.5";
+      text.style.margin = "0.4em 0 0";
+    }
+  }
 }
 
 function renderReview(dialog: OperationModal, engine: Engine, plan: Plan, choices: Map<string, Choice>,
@@ -176,10 +262,17 @@ function renderReview(dialog: OperationModal, engine: Engine, plan: Plan, choice
       && Math.max(step.local.size, step.remote.size) <= 64 * 1024) {
       const compare = row.createEl("button", { text: "Compare text" });
       controls.push(compare);
-      const diff = row.createDiv();
+      const diff = row.createEl("div", {
+        attr: { role: "region", "aria-label": "Local and pCloud text comparison" },
+      });
       diff.hidden = true;
-      diff.style.maxHeight = "28vh";
-      diff.style.overflowY = "auto";
+      diff.tabIndex = 0;
+      diff.style.maxHeight = "36vh";
+      diff.style.overflow = "auto";
+      diff.style.margin = "0.6em 0";
+      diff.style.border = "1px solid var(--background-modifier-border)";
+      diff.style.borderRadius = "var(--radius-s)";
+      diff.style.backgroundColor = "var(--background-secondary)";
       compare.onclick = () => {
         if (busy || finished) return;
         if (!diff.hidden) {
@@ -196,23 +289,9 @@ function renderReview(dialog: OperationModal, engine: Engine, plan: Plan, choice
             const text = await engine.compare(plan, step.path, signal);
             if (!dialog.active) return;
             diff.hidden = false;
-            const lines = lineDiff(text.local, text.remote);
-            if (lines) {
-              diff.createEl("p", { text: "− Local only · + pCloud only · unmarked lines match" });
-              for (const line of lines) {
-                const element = diff.createEl("div", { text: `${line.mark} ${line.text}` });
-                element.style.whiteSpace = "pre-wrap";
-                element.style.fontFamily = "var(--font-monospace)";
-                if (line.mark !== " ") element.style.backgroundColor = line.mark === "-" ? "var(--background-modifier-error)" : "var(--background-modifier-success)";
-              }
-            } else {
-              diff.createEl("p", { text: "Long text: complete versions shown below." });
-              for (const [name, contents] of [["Local", text.local], ["pCloud", text.remote]]) {
-                diff.createEl("strong", { text: name });
-                diff.createEl("pre", { text: contents }).style.whiteSpace = "pre-wrap";
-              }
-            }
+            renderComparison(diff, text.local, text.remote);
             compare.setText("Hide comparison");
+            diff.scrollIntoView?.({ block: "nearest" });
           } catch (error) {
             if (dialog.active) status.setText(safeMessage(error));
           } finally {
@@ -239,6 +318,7 @@ function renderReview(dialog: OperationModal, engine: Engine, plan: Plan, choice
         const message = deferred ? `Sync completed with ${deferred} deferred changes pending.` : "Sync completed.";
         result(message, deferred ? "pending" : "clean");
         if (dialog.active) status.setText(message);
+        if (!deferred) dialog.closeAfterSuccess();
       } catch (error) {
         const message = signal.aborted ? "Sync cancelled. Preview a new plan before retrying." : safeMessage(error);
         result(message, signal.aborted ? "cancelled" : "failed");
@@ -274,6 +354,7 @@ export async function showSync(app: App, root: Root, engine: Engine, options: Sy
         if (!review.plan) {
           result(review.status, reviewOutcome(review));
           cancel.setText("Close");
+          dialog.closeAfterSuccess();
           return;
         }
         dialog.titleEl.setText("Review sync plan");

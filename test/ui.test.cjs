@@ -206,3 +206,73 @@ test("folder picker stores the resolved app root ID and navigates using exact fo
   click("Use this folder");
   assert.deepEqual(await direct, { id: 123, path: "/" });
 });
+
+test("successful manual and automatic syncs close after a short confirmation", async t => {
+  t.mock.timers.enable({apis: ["setTimeout"]});
+  for (const mode of ["manual", "auto"]) {
+    const {showSync, button} = setup();
+    const engine = {
+      preview: async () => ({large:false, steps:[{path:"note.md", local:version, action:"upload"}]}),
+      apply: async () => {},
+    };
+    let closed = false;
+    const done = showSync({}, {id:1,path:"/"}, engine, {...options, mode}, new AbortController().signal,
+      () => {}).then(() => { closed = true; });
+    await tick();
+    if (mode === "manual") {
+      t.mock.timers.tick(3000);
+      assert.ok(!closed);
+      button("Apply plan").onclick();
+      await tick();
+    }
+    assert.ok(button("Close"));
+    t.mock.timers.tick(1199);
+    await tick();
+    assert.ok(!closed);
+    t.mock.timers.tick(1);
+    await done;
+    assert.ok(closed);
+  }
+});
+
+test("failures and deferred decisions stay visible until closed", async t => {
+  t.mock.timers.enable({apis: ["setTimeout"]});
+  for (const failure of [true, false]) {
+    const {showSync, button} = setup();
+    const engine = {
+      preview: async () => ({large:false, steps:[
+        {path:"note.md", local:version, remote:version, action:"upload", conflict:!failure},
+      ]}),
+      apply: async () => { if (failure) throw Error("failed"); },
+    };
+    let closed = false;
+    const done = showSync({}, {id:1,path:"/"}, engine, options, new AbortController().signal,
+      () => {}).then(() => { closed = true; });
+    await tick();
+    button("Apply plan").onclick();
+    await tick();
+    t.mock.timers.tick(5000);
+    await tick();
+    assert.equal(closed, false);
+    button("Close").onclick();
+    await done;
+  }
+});
+
+test("early dismissal and unload clear the pending close timer", async t => {
+  const timers = new Set();
+  t.mock.method(global, "setTimeout", callback => { timers.add(callback); return callback; });
+  t.mock.method(global, "clearTimeout", callback => timers.delete(callback));
+  for (const unload of [true, false]) {
+    const {showSync, button} = setup();
+    const life = new AbortController();
+    const engine = {preview: async () => ({steps: []}), apply: async () => {}};
+    const done = showSync({}, {id:1,path:"/"}, engine, {...options, mode:"semi"}, life.signal, () => {});
+    await tick();
+    assert.equal(timers.size, 1);
+    if (unload) life.abort();
+    else button("Close").onclick();
+    await done;
+    assert.equal(timers.size, 0);
+  }
+});
