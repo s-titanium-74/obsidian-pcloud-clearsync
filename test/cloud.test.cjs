@@ -447,3 +447,138 @@ test("remote scan limits simultaneous buffers and runs oversized files alone", a
   assert.equal((await cloud.scan(signal())).size, entries.length);
   assert.equal(peak, 2);
 });
+
+test("recursive scan lists selected root once and reuses verified nested versions", async t => {
+  const oldFetch = global.fetch;
+  t.after(() => { global.fetch = oldFetch; });
+  const folder = (folderid, parentfolderid, name, contents) => ({ folderid, parentfolderid, name, isfolder: true, contents });
+  const file = (fileid, parentfolderid, name) => ({ fileid, parentfolderid, name, isfolder: false, size: 3, hash: fileid,
+    modified: "Tue, 01 Dec 2026 12:00:00 +0000" });
+  const note = file(12, 9, "note.md");
+  const root = folder(7, 1, "root", [folder(8, 7, "nested", [folder(9, 8, "deeper", [note])]),
+    folder(10, 7, "empty", []), folder(11, 7, ".hidden", [file(13, 11, "hidden.md")])]);
+  const calls = [];
+  global.fetch = async (href, options) => {
+    const url = new URL(href);
+    if (url.pathname === "/listfolder") {
+      const id = Number(options.body.get("folderid"));
+      calls.push([id, options.body.get("recursive")]);
+      if (options.body.get("recursive") === "1") {
+        assert.equal(id, 7);
+        return json({ metadata: root });
+      }
+      const direct = new Map([[7, root], [8, root.contents[0]], [9, root.contents[0].contents[0]]]);
+      return json({ metadata: direct.get(id) });
+    }
+    calls.push(url.pathname);
+    if (url.pathname === "/stat") return json({ metadata: note });
+    if (url.pathname === "/getfilelink") return json({ hosts: ["c123.pcloud.com"], path: "/content" });
+    return new Response("abc");
+  };
+  const cloud = new Cloud(session, { id: 7, path: "/root" });
+  const cold = await cloud.scan(signal());
+  assert.deepEqual([...cold.keys()], ["nested/deeper/note.md"]);
+  assert.deepEqual(calls, [[7, "1"], "/getfilelink", "/content", "/stat"]);
+  calls.length = 0;
+  assert.deepEqual(await cloud.scan(signal()), cold);
+  assert.deepEqual(calls, [[7, "1"]]);
+  calls.length = 0;
+  assert.equal((await cloud.folders(signal())).length, 3);
+  await cloud.read("nested/deeper/note.md", signal());
+  assert.deepEqual(calls, [[7, null], [7, null], [8, null], [9, null], "/getfilelink", "/content", "/stat"]);
+});
+
+test("unsupported or incomplete recursive listings restart the entire traversal from the root", async t => {
+  const oldFetch = global.fetch;
+  t.after(() => { global.fetch = oldFetch; });
+  const cache = new Map();
+  const cloud = new Cloud(session, { id: 7, path: "/root" }, undefined, undefined, cache);
+  const file = { fileid: 19, parentfolderid: 8, name: "note.md", isfolder: false, size: 3, hash: 5,
+    modified: "Tue, 01 Dec 2026 12:00:00 +0000" };
+  const folder = { folderid: 8, parentfolderid: 7, name: "nested", isfolder: true };
+  let mode = "missing";
+  let failedFallback = false;
+  const calls = [];
+  global.fetch = async (href, options) => {
+    const url = new URL(href);
+    if (url.pathname === "/listfolder") {
+      const id = Number(options.body.get("folderid"));
+      calls.push([id, options.body.get("recursive")]);
+      if (options.body.get("recursive")) {
+        if (mode === "unsupported") return json({ result: 1000 });
+        if (mode === "transport") throw new Error("connectivity");
+        return json({ metadata: { folderid: 7, isfolder: true, contents: [folder,
+          { ...file, fileid: 20, parentfolderid: 7, name: "stale.md" }] } });
+      }
+      if (id === 8 && failedFallback) return json({ result: 2005 });
+      return json({ metadata: { folderid: id, isfolder: true, contents: id === 7 ? [folder] : [file] } });
+    }
+    calls.push(url.pathname);
+    if (url.pathname === "/stat") return json({ metadata: file });
+    if (url.pathname === "/getfilelink") return json({ hosts: ["c123.pcloud.com"], path: "/content" });
+    return new Response("abc");
+  };
+  for (const attempt of ["missing", "unsupported", "transport"]) {
+    mode = attempt;
+    calls.length = 0;
+    cache.clear();
+    assert.deepEqual([...(await cloud.scan(signal())).keys()], ["nested/note.md"]);
+    assert.deepEqual(calls, [[7, "1"], [7, null], [8, null], "/getfilelink", "/content", "/stat"]);
+  }
+  failedFallback = true;
+  calls.length = 0;
+  await assert.rejects(cloud.scan(signal()), /result 2005/);
+  assert.deepEqual(calls, [[7, "1"], [7, null], [8, null]]);
+  assert.equal(cache.size, 0);
+});
+
+test("malformed recursive trees and cancellation stop before downloads or fallback", async t => {
+  const oldFetch = global.fetch;
+  t.after(() => { global.fetch = oldFetch; });
+  const cloud = new Cloud(session, { id: 7, path: "/root" });
+  const file = { fileid: 19, parentfolderid: 7, name: "note.md", isfolder: false, size: 3 };
+  const folder = { folderid: 8, parentfolderid: 7, name: "nested", isfolder: true, contents: [] };
+  const root = contents => ({ folderid: 7, isfolder: true, contents });
+  const cases = [
+    [null, /incomplete/],
+    [{ ...root([]), folderid: 8 }, /incomplete/],
+    [{ folderid: 7, isfolder: true }, /incomplete/],
+    [root([file, { ...folder, contents: null }]), /incomplete/],
+    [root([file, { ...folder, contents: [{ ...file }] }]), /Invalid pCloud folder listing/],
+    [root([file, { ...folder, contents: [{ ...file, parentfolderid: 8 }] }]), /Repeated pCloud file/],
+    [root([file, { ...folder, contents: [{ ...folder, folderid: 7, parentfolderid: 8 }] }]), /Repeated pCloud folder/],
+    [root([file, { ...file, fileid: 20 }]), /Duplicate/],
+    [root([file, { ...file, fileid: 20, name: "NOTE.md" }]), /Conflicting/],
+    [root([file, { ...folder, contents: undefined }, { ...file, fileid: 20, parentfolderid: 9 }]), /Invalid pCloud folder listing/],
+    [root([file, { ...folder, name: ".hidden", contents: [{ ...file, parentfolderid: 7 }] }]), /Invalid pCloud folder listing/],
+  ];
+  for (const [metadata, message] of cases) {
+    let calls = 0;
+    global.fetch = async (href, options) => {
+      calls++;
+      assert.equal(new URL(href).pathname, "/listfolder");
+      assert.equal(options.body.get("recursive"), "1");
+      return json({ metadata });
+    };
+    await assert.rejects(cloud.scan(signal()), message);
+    assert.equal(calls, 1);
+  }
+  let calls = 0;
+  global.fetch = async () => { calls++; return new Response('[invalid JSON'); };
+  await assert.rejects(cloud.scan(signal()), /Invalid pCloud metadata response/);
+  assert.equal(calls, 1);
+  const abort = new AbortController();
+  global.fetch = async () => { calls++; abort.abort(); return json({ result: 1000 }); };
+  await assert.rejects(cloud.scan(abort.signal), /cancelled/);
+  assert.equal(calls, 2);
+});
+
+test("request timeout is a retryable request failure for recursive listing fallback", async t => {
+  const oldFetch = global.fetch;
+  t.after(() => { global.fetch = oldFetch; });
+  const { post, RequestFailure } = load("api");
+  global.fetch = async (_href, options) => new Promise((_, reject) => {
+    options.signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+  });
+  await assert.rejects(post("US", "listfolder", { folderid: "7", recursive: "1" }, signal(), 5), RequestFailure);
+});

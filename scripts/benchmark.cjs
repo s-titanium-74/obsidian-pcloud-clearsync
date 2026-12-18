@@ -1,5 +1,5 @@
 // Compare real sync implementations using disposable vaults and deterministic mock pCloud.
-// Usage: node scripts/benchmark.cjs [baseline revision] [trial count] [latency ms]
+// Usage: node scripts/benchmark.cjs [baseline revision] [trial count] [latency ms] [folder count]
 const assert = require("node:assert/strict");
 const { execFileSync } = require("node:child_process");
 const { createHash } = require("node:crypto");
@@ -15,9 +15,13 @@ const signal = new AbortController().signal;
 const bytes = value => new TextEncoder().encode(value);
 const trialCount = Number(process.argv[3] ?? 3);
 const latency = Number(process.argv[4] ?? 2);
-const baseline = process.argv[2] ?? "d3231d2";
+const baseline = process.argv[2] ?? "c7768ea";
+const folderCount = Number(process.argv[5] ?? 5);
+const fileCount = 100;
 assert.ok(Number.isSafeInteger(trialCount) && trialCount > 0, "Trial count must be a positive integer");
 assert.ok(Number.isFinite(latency) && latency >= 0, "Latency must be nonnegative");
+assert.ok(Number.isSafeInteger(folderCount) && folderCount >= 1 && folderCount <= fileCount,
+  "Folder count must be an integer between 1 and 100");
 
 class FileSystemAdapter {}
 
@@ -113,6 +117,13 @@ class FakePcloud {
     return [...this.entries.values()].find(entry => entry.metadata.parentfolderid === parent && entry.metadata.name === name);
   }
 
+  listing(folder, recursive) {
+    const contents = [...this.entries.values()]
+      .filter(entry => entry.metadata.parentfolderid === folder.folderid)
+      .map(({ metadata }) => recursive && metadata.isfolder ? this.listing(metadata, true) : metadata);
+    return { ...folder, contents };
+  }
+
   async fetch(href, options) {
     const url = new URL(href);
     this.counters.requests++;
@@ -139,12 +150,12 @@ class FakePcloud {
 
     switch (url.pathname) {
       case "/listfolder": {
+        this.counters.listRequests++;
+        const recursive = fields.get("recursive") === "1";
+        if (recursive) this.counters.recursiveListRequests++;
         const folder = this.entries.get(folderid);
         if (!folder?.metadata.isfolder) return response({ result: 2005 });
-        const contents = [...this.entries.values()]
-          .filter(entry => entry.metadata.parentfolderid === folderid)
-          .map(entry => entry.metadata);
-        return response({ metadata: { ...folder.metadata, contents } });
+        return response({ metadata: this.listing(folder.metadata, recursive) });
       }
       case "/getfilelink": return response({ hosts: ["c12.pcloud.com"], path: "/" + fileid });
       case "/stat": return response({ metadata: file.metadata });
@@ -180,15 +191,17 @@ class FakePcloud {
   }
 }
 
-const paths = Array.from({ length: 100 }, (_, index) =>
-  "folder-" + Math.floor(index / 20) + "/note-" + String(index).padStart(3, "0") + ".md");
+const paths = Array.from({ length: fileCount }, (_, index) =>
+  "folder-" + String(Math.floor(index * folderCount / fileCount)).padStart(String(folderCount - 1).length, "0") +
+    "/note-" + String(index).padStart(3, "0") + ".md");
 const changedPath = paths[0];
 const initial = new Map(paths.map(path => [
   path, Buffer.from(("# " + path + "\nA deterministic Markdown fixture.\n").repeat(100)),
 ]));
 const edited = Buffer.concat([initial.get(changedPath), Buffer.from("\nEdited locally.\n")]);
 const metricNames = [
-  "requests", "downloads", "downloadBytes", "metadataBytes", "uploadBytes", "localReads", "localBytes",
+  "requests", "listRequests", "recursiveListRequests", "downloads", "downloadBytes",
+  "metadataBytes", "uploadBytes", "localReads", "localBytes",
 ];
 
 async function trial(implementation, temp) {
@@ -295,7 +308,7 @@ async function main() {
     const fileBytes = [...initial.values()].reduce((sum, data) => sum + data.length, 0);
     console.log(JSON.stringify({
       node: process.version, baseline: revision, trialCount, latencyMsPerRequest: latency,
-      files: paths.length, directories: 5, fileBytes,
+      files: paths.length, directories: folderCount, fileBytes,
     }));
     // Alternate the order by trial to reduce timing bias from the host.
     for (let index = 0; index < trialCount; index++) {

@@ -3,6 +3,7 @@ import type { RequestUrlParam, RequestUrlResponse } from "obsidian";
 
 import { SafeError } from "./errors";
 export { SafeError as ApiError };
+export class RequestFailure extends SafeError {}
 
 const hosts: Record<Region, string> = { US: "api.pcloud.com", EU: "eapi.pcloud.com" };
 type Endpoint = "oauth2_token" | "userinfo" | "listfolder" | "stat" |
@@ -27,9 +28,9 @@ export async function request<T>(url: string, init: RequestInit, signal: AbortSi
     if (controller.signal.aborted) throw new SafeError("Request cancelled or timed out.");
     return result;
   } catch (error) {
-    if (controller.signal.aborted) throw new SafeError("Request cancelled or timed out.");
+    if (controller.signal.aborted) throw new RequestFailure("Request cancelled or timed out.");
     if (error instanceof SafeError) throw error;
-    throw new SafeError("pCloud transport or response failed. Check connectivity and retry.");
+    throw new RequestFailure("pCloud transport or response failed. Check connectivity and retry.");
   } finally {
     clearTimeout(timer);
     signal.removeEventListener("abort", cancel);
@@ -42,11 +43,22 @@ export async function post<T>(region: Region, endpoint: Endpoint,
   return request("https://" + hosts[region] + "/" + endpoint,
     { method: "POST", body: fields instanceof FormData ? fields : new URLSearchParams(fields) },
     signal, async (response) => {
-      const payload = endpoint === "listfolder" || endpoint === "stat" || endpoint === "uploadfile"
-        ? parseMetadata(await response.text()) : await response.json();
+      const metadata = endpoint === "listfolder" || endpoint === "stat" || endpoint === "uploadfile";
+      const body = metadata ? await response.text() : undefined;
+      let payload;
+      try {
+        payload = body !== undefined ? parseMetadata(body) : await response.json();
+      } catch (error) {
+        if (error instanceof SafeError || !metadata) throw error;
+        if (!response.ok) throw new RequestFailure("pCloud metadata request failed (HTTP " + response.status + ").");
+        throw new SafeError("Invalid pCloud metadata response.");
+      }
       if (!response.ok || payload?.result !== 0) {
+        if (metadata && response.ok && !Number.isSafeInteger(payload?.result)) {
+          throw new SafeError("Invalid pCloud metadata response.");
+        }
         const result = Number.isSafeInteger(payload?.result) ? ", pCloud result " + payload.result : "";
-        throw new SafeError(endpoint + " failed (HTTP " + response.status + result + ").");
+        throw new RequestFailure(endpoint + " failed (HTTP " + response.status + result + ").");
       }
       return payload as T;
     }, timeout);
