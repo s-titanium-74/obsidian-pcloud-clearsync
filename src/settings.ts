@@ -7,7 +7,7 @@ import type { Root, Session } from "./types";
 
 export function pickRoot(app: App, session: Session, signal: AbortSignal): Promise<Root | undefined> {
   return new Promise(resolve => {
-    const stack: Root[] = [{ id: 0, path: "/" }];
+    const stack: Root[] = [];
     const lifetime = new AbortController();
     let selected: Root | undefined;
     const close = () => picker.close();
@@ -25,15 +25,24 @@ export function pickRoot(app: App, session: Session, signal: AbortSignal): Promi
       }
 
       async list() {
-        const current = stack[stack.length - 1];
+        let current = stack[stack.length - 1];
         const el = this.contentEl;
         el.empty();
         this.setTitle("Choose a pCloud folder");
-        el.createEl("p", { text: current.path + " (ID " + current.id + ")" });
+        const location = el.createEl("p", { text: current ? current.path + " (ID " + current.id + ")" : "/" });
         const state = el.createEl("p", { text: "Loading folders…" });
         let children: Root[] | undefined;
         try {
-          children = await new Cloud(session, current).folders(lifetime.signal);
+          if (current) {
+            children = await new Cloud(session, current).folders(lifetime.signal);
+          } else {
+            const discovered = await Cloud.discover(session, lifetime.signal);
+            if (lifetime.signal.aborted) return;
+            current = discovered.root;
+            stack.push(current);
+            location.setText(current.path + " (ID " + current.id + ")");
+            children = discovered.children;
+          }
         } catch (error) { state.setText(safeMessage(error)); }
         if (lifetime.signal.aborted) return;
         if (stack.length > 1) {

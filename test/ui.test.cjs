@@ -77,3 +77,66 @@ test("unloading mid-preview aborts work, waits for settlement and never offers A
   await done;
   assert.equal(button("Apply plan"), undefined);
 });
+
+test("folder picker stores the resolved app root ID and navigates using exact folder IDs", async t => {
+  const oldFetch = global.fetch;
+  t.after(() => { global.fetch = oldFetch; });
+  const requested = [];
+  global.fetch = async (href, options) => {
+    assert.equal(new URL(href).pathname, "/listfolder");
+    const id = Number(options.body.get("folderid"));
+    requested.push(id);
+    const folderid = id === 0 ? 123 : id;
+    const contents = folderid === 123
+      ? [{ folderid: 124, isfolder: true, parentfolderid: 123, name: "Nested" }] : [];
+    return new Response(JSON.stringify({ result: 0, metadata: { folderid, isfolder: true, contents } }));
+  };
+
+  let nodes = [];
+  class Element {
+    createEl(tag, { text }) {
+      const node = { tag, text, setText(value) { this.text = value; } };
+      nodes.push(node);
+      return node;
+    }
+    empty() { nodes = []; }
+  }
+  class Modal {
+    contentEl = new Element();
+    setTitle() {}
+    open() { this.onOpen(); }
+    close() { this.onClose(); }
+  }
+  class Setting {
+    setName() { return this; }
+    addButton(configure) {
+      const button = {
+        setButtonText(text) { this.text = text; return this; },
+        setCta() { return this; },
+        onClick(callback) { this.onclick = callback; return this; },
+      };
+      configure(button);
+      nodes.push(button);
+      return this;
+    }
+  }
+  const { pickRoot } = load("settings", { obsidian: { Modal, Setting, PluginSettingTab: class {} } });
+  const session = { region: "US", account: "1", token: "synthetic" };
+  const click = text => nodes.find(node => node.text === text).onclick();
+  const selected = pickRoot({}, session, new AbortController().signal);
+  await tick();
+  assert.ok(nodes.some(node => node.text === "/ (ID 123)"));
+  click("Open");
+  await tick();
+  assert.ok(nodes.some(node => node.text === "/Nested (ID 124)"));
+  click("Up");
+  await tick();
+  click("Use this folder");
+  assert.deepEqual(await selected, { id: 123, path: "/" });
+  assert.deepEqual(requested, [0, 124, 123]);
+
+  const direct = pickRoot({}, session, new AbortController().signal);
+  await tick();
+  click("Use this folder");
+  assert.deepEqual(await direct, { id: 123, path: "/" });
+});

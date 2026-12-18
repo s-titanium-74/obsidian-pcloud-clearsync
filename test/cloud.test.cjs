@@ -50,6 +50,47 @@ test("failed and malformed listings cannot become empty snapshots", async t => {
   await assert.rejects(cloud.scan(signal()), /incomplete/);
 });
 
+test("picker discovers the actual app-folder ID from virtual root 0 and later requests require exact IDs", async t => {
+  const oldFetch = global.fetch;
+  t.after(() => { global.fetch = oldFetch; });
+  const requested = [];
+  let responseId = 123;
+  let childParent = 123;
+  global.fetch = async (href, options) => {
+    assert.equal(new URL(href).pathname, "/listfolder");
+    requested.push(Number(options.body.get("folderid")));
+    return json({ metadata: {
+      folderid: responseId, isfolder: true,
+      contents: [{ isfolder: true, folderid: 124, parentfolderid: childParent, name: "Nested" }],
+    } });
+  };
+  const discovered = await Cloud.discover(session, signal());
+  assert.deepEqual(discovered, {
+    root: { id: 123, path: "/" },
+    children: [{ id: 124, path: "/Nested" }],
+  });
+  const cloud = new Cloud(session, discovered.root);
+  assert.deepEqual(await cloud.folders(signal()), discovered.children);
+  assert.deepEqual(requested, [0, 123]);
+
+  responseId = 125;
+  childParent = 125;
+  await assert.rejects(cloud.folders(signal()), /incomplete/);
+  await assert.rejects(cloud.scan(signal()), /incomplete/);
+  const unresolved = new Cloud(session, { id: 0, path: "/" });
+  await assert.rejects(unresolved.folders(signal()), /incomplete/);
+  await assert.rejects(unresolved.scan(signal()), /incomplete/);
+
+  childParent = 0;
+  await assert.rejects(Cloud.discover(session, signal()), /Invalid pCloud folder listing/);
+  responseId = "125";
+  await assert.rejects(Cloud.discover(session, signal()), /incomplete/);
+
+  // Full-account grants can legitimately return folder ID 0.
+  responseId = 0;
+  assert.deepEqual((await Cloud.discover(session, signal())).root, { id: 0, path: "/" });
+});
+
 test("nested folder picker, recursive hashing and untrusted content host rejection", async t => {
   const oldFetch = global.fetch;
   t.after(() => { global.fetch = oldFetch; });
@@ -174,4 +215,72 @@ test("cancelled authorization rejects late regional responses and a fresh attemp
   assert.equal(issuedIds.length, 2);
   assert.notEqual(issuedIds[0], issuedIds[1]);
   assert.equal(auth.session().token, "fresh-token");
+});
+
+test("native download uses only exact regional API and validated CDN host; other calls use fetch", async t => {
+  const oldFetch = global.fetch;
+  t.after(() => { global.fetch = oldFetch; });
+  const entry = { fileid: 2, parentfolderid: 1, isfolder: false, name: "a.md", size: 3 };
+  const calls = [];
+  let host = "ptok2.pcloud.com";
+  global.fetch = async href => {
+    const url = new URL(href);
+    assert.equal(url.hostname, "eapi.pcloud.com");
+    if (url.pathname === "/listfolder") return json({ metadata: { folderid: 1, isfolder: true, contents: [entry] } });
+    if (url.pathname === "/stat") return json({ metadata: entry });
+    throw new Error("Unexpected WebView endpoint");
+  };
+  const native = async params => {
+    calls.push(params);
+    if (params.method === "POST") {
+      assert.equal(params.url, "https://eapi.pcloud.com/getfilelink");
+      assert.equal(params.contentType, "application/x-www-form-urlencoded");
+      const body = new URLSearchParams(params.body);
+      assert.equal(body.get("access_token"), session.token);
+      assert.equal(body.get("fileid"), "2");
+      assert.equal(body.get("skipfilename"), "1");
+      return { status: 200, json: { result: 0, hosts: [host], path: "/temporary-link" } };
+    }
+    assert.deepEqual(params, { url: "https://" + host + "/temporary-link", method: "GET", throw: false });
+    return { status: 200, arrayBuffer: Uint8Array.of(1, 2, 3).buffer };
+  };
+  const cloud = new Cloud(session, { id: 1, path: "/" }, undefined, native);
+  assert.deepEqual(await cloud.read("a.md", signal()), Uint8Array.of(1, 2, 3));
+  host = "def4.pcloud.com";
+  assert.deepEqual(await cloud.read("a.md", signal()), Uint8Array.of(1, 2, 3));
+  host = "ptok2.pcloud.com.attacker.example";
+  await assert.rejects(cloud.read("a.md", signal()), /Unsupported pCloud content host/);
+  assert.deepEqual(calls.map(call => call.method), ["POST", "GET", "POST", "GET", "POST"]);
+});
+
+test("native download discards cancellation and timeout results without inspecting content", async () => {
+  const { postContentLink } = load("api");
+  let complete;
+  let inspected = false;
+  const ignoredResponse = { status: 200, get json() { inspected = true; return { result: 0 }; } };
+  const native = () => new Promise(resolve => { complete = resolve; });
+  const controller = new AbortController();
+  const cancelled = postContentLink("US", native, { access_token: "private" }, controller.signal);
+  controller.abort();
+  await assert.rejects(cancelled, /cancelled or timed out/);
+  complete(ignoredResponse);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(inspected, false);
+
+  const timedOut = postContentLink("US", native, { access_token: "private" }, signal(), 5);
+  await assert.rejects(timedOut, /cancelled or timed out/);
+  complete(ignoredResponse);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(inspected, false);
+
+  await assert.rejects(postContentLink("US", async () => {
+    throw new Error("private credential or signed link");
+  }, {}, signal()), error => {
+    assert.match(error.message, /transport or response failed/);
+    assert.ok(!error.message.includes("private"));
+    return true;
+  });
+  await assert.rejects(postContentLink("US", async () => ({
+    status: 200, json: { result: 7010, error: "secret provider message" },
+  }), {}, signal()), /getfilelink failed \(HTTP 200, pCloud result 7010\)/);
 });
