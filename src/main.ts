@@ -1,4 +1,4 @@
-import { Notice, Plugin } from "obsidian";
+import { Notice, Plugin, requestUrl } from "obsidian";
 import { APP_KEY } from "./key";
 import { Auth } from "./auth";
 import { Cloud } from "./cloud";
@@ -156,7 +156,7 @@ export default class ClearSyncPlugin extends Plugin {
       const archive = new Archive(this.app, scope);
       if (history) return showHistory(this.app, archive, signal);
       const local = new Local(this.app);
-      const engine = new Engine(local, new Cloud(session, root, path => local.excludes(path)), archive);
+      const engine = new Engine(local, new Cloud(session, root, path => local.excludes(path), requestUrl), archive);
       let last = "";
       try {
         await showSync(this.app, root, engine, this.prefs.preferLocal, this.prefs.days, signal,

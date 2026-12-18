@@ -1,4 +1,4 @@
-import { post, request, ApiError } from "./api";
+import { getContent, post, postContentLink, request, ApiError, type NativeDownload } from "./api";
 import { excluded, registerPath, same, validatePath, version } from "./paths";
 import type { Root, Session, Snapshot, Store, Version } from "./types";
 
@@ -42,7 +42,8 @@ function equalEntry(before: Entry, after: Entry): boolean {
 
 export class Cloud implements Store {
   constructor(private readonly session: Session, private readonly root: Root,
-    private readonly omit: (path: string) => boolean = excluded) {
+    private readonly omit: (path: string) => boolean = excluded,
+    private readonly nativeDownload?: NativeDownload) {
     if (!validId(root.id)) throw new ApiError("Invalid sync root ID.");
   }
 
@@ -50,42 +51,69 @@ export class Cloud implements Store {
     return post<T>(this.session.region, method, { ...fields, access_token: this.session.token }, signal);
   }
 
-  private async list(id: number, signal: AbortSignal): Promise<Entry[]> {
+  private async listFolder(id: number, signal: AbortSignal, discoverRoot = false):
+    Promise<{ id: number; contents: Entry[] }> {
     const { metadata } = await this.call<Metadata>("listfolder", { folderid: String(id) }, signal);
-    if (!metadata || metadata.folderid !== id || metadata.isfolder !== true || metadata.isdeleted ||
+    if (!metadata || !validId(metadata.folderid) ||
+        (metadata.folderid !== id && !(discoverRoot && id === 0)) ||
+        metadata.isfolder !== true || metadata.isdeleted ||
         !Array.isArray(metadata.contents)) {
       throw new ApiError("pCloud returned an incomplete folder listing.");
     }
     const ids = new Set<string>();
     const names = new Set<string>();
     for (const entry of metadata.contents) {
-      verifyEntry(entry, id);
+      verifyEntry(entry, metadata.folderid);
       const identity = entry.isfolder ? "d" + entry.folderid : "f" + entry.fileid;
       if (ids.has(identity) || names.has(entry.name)) throw new ApiError("Duplicate pCloud folder entries.");
       ids.add(identity);
       names.add(entry.name);
     }
-    return metadata.contents;
+    return { id: metadata.folderid, contents: metadata.contents };
+  }
+
+  private async list(id: number, signal: AbortSignal): Promise<Entry[]> {
+    return (await this.listFolder(id, signal)).contents;
+  }
+
+  private static childFolders(root: Root, entries: Entry[]): Root[] {
+    return entries.filter(entry => entry.isfolder)
+      .map(entry => ({ id: entry.folderid!, path: root.path.replace(/\/$/, "") + "/" + entry.name }));
+  }
+
+  static async discover(session: Session, signal: AbortSignal): Promise<{ root: Root; children: Root[] }> {
+    const cloud = new Cloud(session, { id: 0, path: "/" });
+    // For an app-folder grant pCloud resolves the virtual root to its real folder ID.
+    const listing = await cloud.listFolder(0, signal, true);
+    const root = { id: listing.id, path: "/" };
+    return { root, children: Cloud.childFolders(root, listing.contents) };
   }
 
   async folders(signal: AbortSignal): Promise<Root[]> {
-    return (await this.list(this.root.id, signal)).filter(entry => entry.isfolder)
-      .map(entry => ({ id: entry.folderid!, path: this.root.path.replace(/\/$/, "") + "/" + entry.name }));
+    return Cloud.childFolders(this.root, await this.list(this.root.id, signal));
   }
 
   private async download(entry: Entry, signal: AbortSignal): Promise<Uint8Array> {
-    const result = await this.call<{ hosts?: unknown; path?: unknown }>("getfilelink",
-      { fileid: String(entry.fileid), skipfilename: "1" }, signal);
+    type ContentLink = { hosts?: unknown; path?: unknown };
+    const fields = { fileid: String(entry.fileid), skipfilename: "1" };
+    const result = this.nativeDownload
+      ? await postContentLink<ContentLink>(this.session.region, this.nativeDownload,
+        { ...fields, access_token: this.session.token }, signal)
+      : await this.call<ContentLink>("getfilelink", fields, signal);
     if (!Array.isArray(result.hosts) || typeof result.path !== "string" ||
         !result.path.startsWith("/") || result.path.startsWith("//") || /[\\\r\n#]/.test(result.path)) {
       throw new ApiError("Invalid pCloud content link.");
     }
-    const host = result.hosts.find(host => typeof host === "string" && /^(?:c[0-9]+|p-def[0-9]+|e[0-9]+def[0-9]+)\.pcloud\.com$/.test(host));
+    const host = result.hosts.find(host => typeof host === "string" &&
+      /^(?:c[0-9]+|p-def[0-9]+|e[0-9]+def[0-9]+|ptok[0-9]+|def[0-9]+)\.pcloud\.com$/.test(host));
     if (!host) throw new ApiError("Unsupported pCloud content host.");
-    const data = await request("https://" + host + result.path, { method: "GET" }, signal, async response => {
-      if (!response.ok) throw new ApiError("pCloud content download failed (HTTP " + response.status + ").");
-      return new Uint8Array(await response.arrayBuffer());
-    });
+    const url = "https://" + host + result.path;
+    const data = this.nativeDownload
+      ? await getContent(url, this.nativeDownload, signal)
+      : await request(url, { method: "GET" }, signal, async response => {
+        if (!response.ok) throw new ApiError("pCloud content download failed (HTTP " + response.status + ").");
+        return new Uint8Array(await response.arrayBuffer());
+      });
     if (data.byteLength !== entry.size) throw new ApiError("Incomplete pCloud file download.");
     const { metadata } = await this.call<Metadata>("stat", { fileid: String(entry.fileid) }, signal);
     if (!metadata || !equalEntry(entry, metadata)) throw new ApiError("pCloud file changed during download.");
