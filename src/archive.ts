@@ -1,0 +1,216 @@
+import type { App } from "obsidian";
+import { SafeError } from "./errors";
+import { Local } from "./local";
+import { excluded, validatePath, version } from "./paths";
+import type { HistoryEntry, Snapshot, Version } from "./types";
+
+const LIMIT = 1024 * 1024 * 1024;
+const DAY = 24 * 60 * 60 * 1000;
+const ID = /^\d{13}-[0-9a-f]{32}$/;
+const STATE = /^state-(\d{12})\.json$/;
+const HISTORY = /^history-(\d{13}-[0-9a-f]{32})\.json$/;
+
+interface Backup extends HistoryEntry { backup: string; version: Version }
+
+function identifier(): string {
+  const random = crypto.getRandomValues(new Uint8Array(16));
+  return `${String(Date.now()).padStart(13, "0")}-${Array.from(random, n => n.toString(16).padStart(2, "0")).join("")}`;
+}
+
+function validVersion(value: Version): boolean {
+  return !!value && typeof value.hash === "string" && /^[0-9a-f]{64}$/i.test(value.hash)
+    && Number.isSafeInteger(value.size) && value.size >= 0
+    && (value.mtime === null || Number.isFinite(value.mtime));
+}
+
+function validHistory(entry: HistoryEntry): void {
+  if (!entry || typeof entry.path !== "string" || !Number.isFinite(entry.time)
+    || typeof entry.reason !== "string" || typeof entry.outcome !== "string"
+    || (entry.backup !== undefined && !ID.test(entry.backup))) {
+    throw new SafeError("Recovery history is damaged.");
+  }
+  validatePath(entry.path);
+}
+
+export class Archive {
+  constructor(private app: App, readonly scope: string) {}
+
+  private get adapter() { return this.app.vault.adapter; }
+
+  private async directory(create = true): Promise<string> {
+    const base = `${this.app.vault.configDir}/pcloud-clearsync-archive`;
+    if (create && !await this.adapter.exists(base)) await this.adapter.mkdir(base);
+    const hash = (await version(new TextEncoder().encode(this.scope), null)).hash;
+    const dir = `${base}/${hash}`;
+    if (create && !await this.adapter.exists(dir)) await this.adapter.mkdir(dir);
+    return dir;
+  }
+
+  private async states(dir: string): Promise<string[]> {
+    return (await this.adapter.list(dir)).files.filter(path => STATE.test(path.split("/").pop()!)).sort();
+  }
+
+  private async commitJson(path: string, value: unknown): Promise<void> {
+    const staged = `${path}.pending-${identifier()}`;
+    const json = JSON.stringify(value);
+    await this.adapter.write(staged, json);
+    if (await this.adapter.read(staged) !== json) throw new SafeError("Recovery metadata verification failed.");
+    await this.adapter.rename(staged, path);
+    if (await this.adapter.read(path) !== json) throw new SafeError("Recovery metadata verification failed.");
+  }
+
+  async snapshot(): Promise<Snapshot> {
+    const dir = await this.directory(false);
+    if (!await this.adapter.exists(dir)) return new Map();
+    const states = await this.states(dir);
+    const latest = states[states.length - 1];
+    if (!latest) return new Map();
+    const saved = JSON.parse(await this.adapter.read(latest));
+    if (saved.format !== 1 || saved.scope !== this.scope || !Array.isArray(saved.entries)) throw new SafeError("Sync state is damaged.");
+    const checksum = (await version(new TextEncoder().encode(JSON.stringify(saved.entries)), null)).hash;
+    if (checksum !== saved.checksum) throw new SafeError("Sync state integrity verification failed.");
+    const result: Snapshot = new Map();
+    for (const [path, item] of saved.entries) {
+      validatePath(path);
+      if (excluded(path) || !validVersion(item) || result.has(path)) throw new SafeError("Sync state is damaged.");
+      result.set(path, item);
+    }
+    return result;
+  }
+
+  async save(snapshot: Snapshot): Promise<void> {
+    const dir = await this.directory();
+    const states = await this.states(dir);
+    const latest = states[states.length - 1];
+    const sequence = latest ? Number(STATE.exec(latest.split("/").pop()!)![1]) + 1 : 1;
+    const path = `${dir}/state-${String(sequence).padStart(12, "0")}.json`;
+    const entries = [...snapshot];
+    const checksum = (await version(new TextEncoder().encode(JSON.stringify(entries)), null)).hash;
+    await this.commitJson(path, { format: 1, scope: this.scope, entries, checksum });
+    for (const old of states) await this.adapter.remove(old);
+  }
+
+  private async backupMetadata(dir: string, id: string): Promise<Backup> {
+    if (!ID.test(id)) throw new SafeError("Invalid backup identifier.");
+    const entry: Backup = JSON.parse(await this.adapter.read(`${dir}/${id}/metadata.json`));
+    validHistory(entry);
+    if (entry.backup !== id || !validVersion(entry.version)) throw new SafeError("Backup metadata is damaged.");
+    return entry;
+  }
+
+  private async verifiedData(dir: string, entry: Backup): Promise<Uint8Array> {
+    const path = `${dir}/${entry.backup}/data`;
+    const data = new Uint8Array(await this.adapter.readBinary(path));
+    const actual = await version(data, null);
+    if (actual.hash !== entry.version.hash || actual.size !== entry.version.size) throw new SafeError("Backup integrity verification failed.");
+    return data;
+  }
+
+  async backup(path: string, data: Uint8Array, reason: string): Promise<string> {
+    validatePath(path);
+    if (excluded(path)) throw new SafeError("Excluded path cannot be backed up.");
+    const dir = await this.directory();
+    let size = data.byteLength;
+    for (const folder of (await this.adapter.list(dir)).folders) {
+      const name = folder.split("/").pop()!;
+      if (!ID.test(name) && !(name.startsWith("pending-") && ID.test(name.slice(8)))) continue;
+      const stat = await this.adapter.stat(`${folder}/data`);
+      size += stat?.size ?? 0;
+    }
+    if (size > LIMIT) throw new SafeError("The recovery storage limit (1 GiB) would be exceeded. Retain or export existing backups before retrying.");
+    const id = identifier();
+    const staged = `${dir}/pending-${id}`;
+    await this.adapter.mkdir(staged);
+    const expected = await version(data, null);
+    const entry: Backup = { path, time: Date.now(), reason, outcome: "Backup created", backup: id, version: expected };
+    await this.adapter.writeBinary(`${staged}/data`, new Uint8Array(data).buffer);
+    await this.commitJson(`${staged}/metadata.json`, entry);
+    const read = await version(new Uint8Array(await this.adapter.readBinary(`${staged}/data`)), null);
+    if (read.hash !== expected.hash || read.size !== expected.size) throw new SafeError("Backup integrity verification failed.");
+    await this.adapter.rename(staged, `${dir}/${id}`);
+    await this.verifiedData(dir, await this.backupMetadata(dir, id));
+    return id;
+  }
+
+  async record(entry: HistoryEntry): Promise<void> {
+    validHistory(entry);
+    const dir = await this.directory();
+    await this.commitJson(`${dir}/history-${identifier()}.json`, entry);
+  }
+
+  async history(): Promise<HistoryEntry[]> {
+    const dir = await this.directory(false);
+    if (!await this.adapter.exists(dir)) return [];
+    const listing = await this.adapter.list(dir);
+    const entries = await this.records(listing.files);
+    const recorded = new Set(entries.map(entry => entry.backup));
+    for (const folder of listing.folders) {
+      const id = folder.split("/").pop()!;
+      if (ID.test(id) && !recorded.has(id)) entries.push(await this.backupMetadata(dir, id));
+    }
+    return entries.sort((a, b) => b.time - a.time);
+  }
+
+  private async records(files: string[]): Promise<HistoryEntry[]> {
+    const entries: HistoryEntry[] = [];
+    for (const file of files.filter(path => HISTORY.test(path.split("/").pop()!))) {
+      const entry: HistoryEntry = JSON.parse(await this.adapter.read(file));
+      validHistory(entry);
+      entries.push(entry);
+    }
+    return entries;
+  }
+
+  async available(id: string): Promise<boolean> {
+    if (!ID.test(id)) return false;
+    return this.adapter.exists(`${await this.directory(false)}/${id}/metadata.json`);
+  }
+
+  async previewText(id: string): Promise<string> {
+    const dir = await this.directory(false);
+    if (!await this.available(id)) throw new SafeError("This backup is no longer available.");
+    const entry = await this.backupMetadata(dir, id);
+    if (!/\.(?:md|txt)$/i.test(entry.path) || entry.version.size > 1024 * 1024) {
+      throw new SafeError("Restore and open a separate copy to view this backup.");
+    }
+    return new TextDecoder().decode(await this.verifiedData(dir, entry));
+  }
+
+  async restore(id: string, signal: AbortSignal): Promise<string> {
+    const dir = await this.directory(false);
+    if (!await this.available(id)) throw new SafeError("This backup is no longer available.");
+    const entry = await this.backupMetadata(dir, id);
+    const data = await this.verifiedData(dir, entry);
+    const original = entry.path.split("/").pop()!;
+    const dot = original.lastIndexOf(".");
+    const suffix = dot > 0 ? Array.from(original.slice(dot)).slice(0, 24).join("").replace(/[. ]+$/, "") : "";
+    const stem = dot > 0 ? original.slice(0, dot) : original;
+    const path = `Recovered-${identifier()}-${Array.from(stem).slice(0, 36).join("")}${suffix}`;
+    validatePath(path);
+    await new Local(this.app).write(path, data, undefined, signal);
+    return path;
+  }
+
+  async prune(days: number): Promise<void> {
+    if (!Number.isFinite(days) || days < 1) throw new SafeError("Invalid backup retention period.");
+    const cutoff = Date.now() - days * DAY;
+    const dir = await this.directory();
+    const listing = await this.adapter.list(dir);
+    const recorded = new Set((await this.records(listing.files)).map(entry => entry.backup));
+    for (const folder of listing.folders) {
+      const name = folder.split("/").pop()!;
+      if (ID.test(name) && (await this.backupMetadata(dir, name)).time < cutoff) {
+        if (!recorded.has(name)) await this.record(await this.backupMetadata(dir, name));
+        const staged = `${dir}/pending-${name}`;
+        await this.adapter.rename(folder, staged);
+        await this.adapter.rmdir(staged, true);
+      } else if (name.startsWith("pending-") && ID.test(name.slice(8)) && Number(name.slice(8, 21)) < cutoff) {
+        await this.adapter.rmdir(folder, true);
+      }
+    }
+    for (const file of listing.files) {
+      const pending = file.match(/\.pending-(\d{13}-[0-9a-f]{32})$/);
+      if (pending && Number(pending[1].slice(0, 13)) < cutoff) await this.adapter.remove(file);
+    }
+  }
+}

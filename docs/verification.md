@@ -1,0 +1,46 @@
+# Preview verification and release gates
+
+**Public distribution is on hold.** The local build uses a replaceable test client ID. The app's consent screen and actual access define its permissions. Never use live notes, your primary account or personal attachments for these tests.
+
+## Evidence and outstanding checks
+
+The [original PoC](../poc/oauth/README.md) verified direct polling and read-only account access on Windows and Android. One initial Android transport attempt failed. A dedicated app-folder metadata check passed on Android. A synthetic Keychain entry persisted across restart and was absent from a second vault on both devices. These results do not validate the new plugin.
+
+Automated tests cover synthetic regional polling, late cancellation, folder selection, planning, stale plans, backup failures, corrupt data, thresholds, interruptions and recovery. The integration test uses a temporary filesystem and simulated pCloud responses. No device result is inferred from it.
+
+| Check on the new build | Windows | Android |
+| --- | --- | --- |
+| Consent and exact grant with the test key, including a separate account | Pending | Pending |
+| Denial, cancellation, expiry, backgrounding, restart and retry | Pending | Pending |
+| Keychain restart, vault isolation and protection at rest | Pending | Pending |
+| US and EU account access, nested root and content delivery | Pending | Pending |
+| First and repeated sync, conflict, deletion, backup and restore | Pending | Pending |
+| Interrupted transfer, stale preview, large changes and recovery | Pending | Pending |
+| Revocation verified by rejected subsequent access | Pending | Pending |
+
+## Authorization and release decisions
+
+- The [pCloud OAuth overview](https://docs.pcloud.com/methods/oauth_2.0/) describes long-lived tokens. The [authorization reference](https://docs.pcloud.com/methods/oauth_2.0/authorize.html) does not specify the polling request's expiry, replay handling or binding to a client instance. The public client ID and random request ID are the polling inputs. Treat possession of the authorization URL as potentially sufficient to obtain access. Keep browser history, clipboard, screen captures and logs private. Never paste the URL or a token into a report.
+- A five-minute client deadline, unique 160-bit IDs, cancellation and vault-local attempt tracking limit stale responses. These measures cannot invalidate a provider-side grant. Obtain provider confirmation of server expiry, single redemption, reuse behavior and URL possession risks before distribution. If assurances are insufficient, reconsider the flow before releasing.
+- [Obsidian desktop 1.11.5](https://obsidian.md/changelog/2026-01-20-desktop-v1.11.5/) documents OS-backed storage encryption. [Mobile 1.11.5](https://obsidian.md/changelog/2026-01-20-mobile-v1.11.5/) does not establish the same Android guarantee. Verify Android protection with Obsidian before release. Other installed plugins in the same vault can access its Keychain. Trust only the test plugin in this vault.
+- To revoke, open pCloud web account settings, find the connected application under linked accounts or app permissions, and remove its authorization. Verify the old session can no longer list the folder, then **Disconnect** in ClearSync. If no control is available, contact pCloud support. Record the actual steps and scope of revocation on the test account. Disconnect alone clears only this vault's saved credential.
+- Confirm the approved distribution key, its consent text, regions, independent-account access and all results above before a tagged public preview. Changing the client ID isolates old sessions, folder choices and recovery history. Do not ship the test ID.
+
+## Device checklist
+
+1. Install the [test package](manual-install.md). Record the commit, OS, Obsidian and browser versions and account region. Use a separate empty test vault per device and a distinct disposable folder per run. Disable other sync tools. Never run both devices against the same folder simultaneously.
+2. Try **Connect** and deny consent, then cancel another attempt. Try again and switch apps or interrupt connectivity. Wait over five minutes on one attempt and confirm it cannot complete. Restart and retry successfully. Repeat with another test account. Check the consent text and confirm the session survives restart but is absent from a second vault.
+3. In pCloud, make a nested test folder visible to the app containing only a small file named `remote.md`. In the vault create `notes/local.md` and a small image. Choose the nested folder by name. Run **Sync**. Expect one download and two uploads, apart from any additional test files. If listing or reading fails, stop and report the stage. Close the preview once and verify no files changed.
+4. Preview again and apply. Check all three files on both sides, including image bytes. Restart and preview again. Expect only skips. Switch to a second empty root and inspect its initial plan without applying it. Return to the first root and verify its history.
+5. Edit the same note differently on each side several seconds apart. Expect the newer content to win. Test equal timestamps if the device allows, with both preference settings. Change a target after preview and expect a stale-plan stop. Start a fresh preview.
+6. Delete a synced note on one side and edit it on the other. The edited note should return on both sides. Delete it again without editing the survivor. Check the planned deletion and apply. Open **History and recovery** and restore the prior note to a separate filename. Check the original path stays absent.
+7. Add 20 small disposable files. Check the second confirmation is required. Cancel during transfer or turn off networking. Restart and replan. Confirm previously completed files are intact and incomplete transfers have no final filenames. Check staged leftovers only after sync has stopped.
+8. Verify provider revocation and disconnect. Report only step numbers, pass/fail, platform versions, region, sanitized error codes and unexpected counts. Omit file paths, note contents, credentials and authorization links.
+
+## Troubleshooting
+
+- **Connect is unavailable** — install a build configured with the intended public client ID. If Keychain is unavailable, check the Obsidian version and vault. No plaintext fallback is supported.
+- **Approval stalls** — cancel and start a fresh attempt with working connectivity. An old approval may still need provider-side revocation.
+- **Folder missing** — confirm the account, region and grant. A dedicated-folder app may show only that directory. Reselect the intended root. Never treat a failed listing as an empty folder.
+- **Download or transport error** — record the stage and numeric code. [pCloud documents restrictions on web downloads](https://docs.pcloud.com/methods/streaming/getfilelink.html). Content-server compatibility, redirects and WebView networking must be verified on real devices. Do not bypass host checks.
+- **Backup, storage or replacement failure** — stop concurrent editors, check free space, preserve the recovery directory and inspect history. Resolve permissions or capacity before retrying from a fresh preview. See [recovery limits](recovery.md).

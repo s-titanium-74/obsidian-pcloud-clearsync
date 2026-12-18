@@ -1,0 +1,209 @@
+import { post, request, ApiError } from "./api";
+import { excluded, registerPath, same, validatePath, version } from "./paths";
+import type { Root, Session, Snapshot, Store, Version } from "./types";
+
+interface Entry {
+  name: string;
+  isfolder: boolean;
+  folderid?: number;
+  fileid?: number;
+  parentfolderid?: number;
+  size?: number;
+  modified?: string;
+  hash?: number;
+  contents?: Entry[];
+  isdeleted?: boolean;
+  deletedfileid?: string | number;
+}
+
+type Metadata = { metadata: Entry };
+const validId = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+
+function verifyEntry(entry: Entry, parent: number): void {
+  if (!entry || entry.parentfolderid !== parent || entry.isdeleted ||
+      typeof entry.name !== "string" || !entry.name || entry.name.includes("/") ||
+      typeof entry.isfolder !== "boolean" ||
+      (entry.isfolder ? !validId(entry.folderid) : !validId(entry.fileid) || !validId(entry.size))) {
+    throw new ApiError("Invalid pCloud folder listing.");
+  }
+}
+
+function mtime(entry: Entry): number | null {
+  const timestamp = Date.parse(entry.modified ?? "");
+  return Number.isFinite(timestamp) ? timestamp : null;
+}
+
+function equalEntry(before: Entry, after: Entry): boolean {
+  return before.fileid === after.fileid && before.parentfolderid === after.parentfolderid &&
+    before.name === after.name && before.size === after.size &&
+    before.hash === after.hash && before.modified === after.modified && after.isfolder === false;
+}
+
+export class Cloud implements Store {
+  constructor(private readonly session: Session, private readonly root: Root,
+    private readonly omit: (path: string) => boolean = excluded) {
+    if (!validId(root.id)) throw new ApiError("Invalid sync root ID.");
+  }
+
+  private call<T>(method: Parameters<typeof post>[1], fields: Record<string, string>, signal: AbortSignal) {
+    return post<T>(this.session.region, method, { ...fields, access_token: this.session.token }, signal);
+  }
+
+  private async list(id: number, signal: AbortSignal): Promise<Entry[]> {
+    const { metadata } = await this.call<Metadata>("listfolder", { folderid: String(id) }, signal);
+    if (!metadata || metadata.folderid !== id || metadata.isfolder !== true || metadata.isdeleted ||
+        !Array.isArray(metadata.contents)) {
+      throw new ApiError("pCloud returned an incomplete folder listing.");
+    }
+    const ids = new Set<string>();
+    const names = new Set<string>();
+    for (const entry of metadata.contents) {
+      verifyEntry(entry, id);
+      const identity = entry.isfolder ? "d" + entry.folderid : "f" + entry.fileid;
+      if (ids.has(identity) || names.has(entry.name)) throw new ApiError("Duplicate pCloud folder entries.");
+      ids.add(identity);
+      names.add(entry.name);
+    }
+    return metadata.contents;
+  }
+
+  async folders(signal: AbortSignal): Promise<Root[]> {
+    return (await this.list(this.root.id, signal)).filter(entry => entry.isfolder)
+      .map(entry => ({ id: entry.folderid!, path: this.root.path.replace(/\/$/, "") + "/" + entry.name }));
+  }
+
+  private async download(entry: Entry, signal: AbortSignal): Promise<Uint8Array> {
+    const result = await this.call<{ hosts?: unknown; path?: unknown }>("getfilelink",
+      { fileid: String(entry.fileid), skipfilename: "1" }, signal);
+    if (!Array.isArray(result.hosts) || typeof result.path !== "string" ||
+        !result.path.startsWith("/") || result.path.startsWith("//") || /[\\\r\n#]/.test(result.path)) {
+      throw new ApiError("Invalid pCloud content link.");
+    }
+    const host = result.hosts.find(host => typeof host === "string" && /^(?:c[0-9]+|p-def[0-9]+|e[0-9]+def[0-9]+)\.pcloud\.com$/.test(host));
+    if (!host) throw new ApiError("Unsupported pCloud content host.");
+    const data = await request("https://" + host + result.path, { method: "GET" }, signal, async response => {
+      if (!response.ok) throw new ApiError("pCloud content download failed (HTTP " + response.status + ").");
+      return new Uint8Array(await response.arrayBuffer());
+    });
+    if (data.byteLength !== entry.size) throw new ApiError("Incomplete pCloud file download.");
+    const { metadata } = await this.call<Metadata>("stat", { fileid: String(entry.fileid) }, signal);
+    if (!metadata || !equalEntry(entry, metadata)) throw new ApiError("pCloud file changed during download.");
+    return data;
+  }
+
+  async scan(signal: AbortSignal): Promise<Snapshot> {
+    const snapshot: Snapshot = new Map();
+    const folders = new Set<number>();
+    const walk = async (id: number, prefix: string): Promise<void> => {
+      if (folders.has(id)) throw new ApiError("Repeated pCloud folder identity.");
+      folders.add(id);
+      for (const entry of await this.list(id, signal)) {
+        const path = prefix + entry.name;
+        if (excluded(path) || this.omit(path)) continue;
+        registerPath(snapshot, path, entry.isfolder);
+        if (entry.isfolder) await walk(entry.folderid!, path + "/");
+        else snapshot.set(path, await version(await this.download(entry, signal), mtime(entry)));
+      }
+    };
+    await walk(this.root.id, "");
+    return snapshot;
+  }
+
+  private find(entries: Entry[], name: string): Entry | undefined {
+    // A mismatched spelling must never be treated as an absent file.
+    const canonical = (value: string) => value.normalize("NFC").toUpperCase();
+    const matches = entries.filter(entry => canonical(entry.name) === canonical(name));
+    if (matches.length > 1 || (matches.length === 1 && matches[0].name !== name)) {
+      throw new ApiError("Colliding pCloud paths.");
+    }
+    return matches[0];
+  }
+
+  private async locate(path: string, signal: AbortSignal, create = false):
+    Promise<{ parent: number; name: string; entry: Entry | undefined } | null> {
+    validatePath(path);
+    if (excluded(path) || this.omit(path)) throw new ApiError("Excluded sync path.");
+    const segments = path.split("/");
+    const name = segments.pop()!;
+    let parent = this.root.id;
+    const visited = new Set<number>();
+    for (const segment of segments) {
+      if (visited.has(parent)) throw new ApiError("Repeated pCloud folder identity.");
+      visited.add(parent);
+      let entry = this.find(await this.list(parent, signal), segment);
+      if (!entry && create) {
+        await this.call<Metadata>("createfolder", { folderid: String(parent), name: segment }, signal);
+        entry = this.find(await this.list(parent, signal), segment);
+        if (!entry) throw new ApiError("Could not establish pCloud subfolder.");
+      }
+      if (!entry) return null;
+      if (!entry.isfolder) throw new ApiError("pCloud file blocks a sync folder.");
+      parent = entry.folderid!;
+    }
+    if (visited.has(parent)) throw new ApiError("Repeated pCloud folder identity.");
+    const entry = this.find(await this.list(parent, signal), name);
+    if (entry?.isfolder) throw new ApiError("pCloud folder blocks a sync file.");
+    return { parent, name, entry };
+  }
+
+  async read(path: string, signal: AbortSignal): Promise<Uint8Array | null> {
+    const target = await this.locate(path, signal);
+    return target?.entry ? this.download(target.entry, signal) : null;
+  }
+
+  private async recheck(path: string, expected: Version | undefined, signal: AbortSignal) {
+    const target = await this.locate(path, signal);
+    const entry = target?.entry;
+    const actual = entry ? await version(await this.download(entry, signal), mtime(entry)) : undefined;
+    if (!same(actual, expected)) throw new ApiError("pCloud target changed since planning.");
+    return target;
+  }
+
+  async write(path: string, data: Uint8Array, expected: Version | undefined, signal: AbortSignal): Promise<void> {
+    await this.recheck(path, expected, signal);
+    const target = await this.locate(path, signal, true);
+    if (!target) throw new ApiError("Could not establish pCloud target folder.");
+    const stage = ".clearsync-stage-" + crypto.randomUUID();
+    const body = new FormData();
+    body.append("access_token", this.session.token);
+    body.append("folderid", String(target.parent));
+    body.append("nopartial", "1");
+    body.append("renameifexists", "1");
+    body.append("file", new Blob([new Uint8Array(data)]), stage);
+    const uploaded = await post<{ metadata?: Entry[] }>(this.session.region, "uploadfile", body, signal);
+    if (!Array.isArray(uploaded.metadata) || uploaded.metadata.length !== 1) {
+      throw new ApiError("Invalid staged pCloud upload response.");
+    }
+    const staged = uploaded.metadata[0];
+    verifyEntry(staged, target.parent);
+    if (staged.name !== stage || staged.isfolder) throw new ApiError("Unexpected staged pCloud file.");
+    const intended = await version(data, null);
+    if (!same(await version(await this.download(staged, signal), null), intended)) {
+      throw new ApiError("Staged pCloud upload failed verification.");
+    }
+    const current = await this.recheck(path, expected, signal);
+    if (!current || current.parent !== target.parent) throw new ApiError("pCloud target folder changed.");
+    const { metadata } = await this.call<Metadata>("renamefile", {
+      fileid: String(staged.fileid), tofolderid: String(target.parent), toname: target.name,
+    }, signal);
+    if (!metadata || metadata.fileid !== staged.fileid || metadata.name !== target.name ||
+        metadata.parentfolderid !== target.parent ||
+        (metadata.deletedfileid == null ? undefined : String(metadata.deletedfileid)) !==
+          (current.entry ? String(current.entry.fileid) : undefined)) {
+      throw new ApiError("Unexpected pCloud atomic replacement result. Replan before retrying.");
+    }
+    const committed = await this.read(path, signal);
+    if (!committed || !same(await version(committed, null), intended)) {
+      throw new ApiError("pCloud replacement failed verification.");
+    }
+  }
+
+  async remove(path: string, expected: Version, signal: AbortSignal): Promise<void> {
+    const current = await this.recheck(path, expected, signal);
+    if (!current?.entry) throw new ApiError("pCloud file disappeared.");
+    await this.call<Metadata>("deletefile", { fileid: String(current.entry.fileid) }, signal);
+    const remaining = await this.locate(path, signal);
+    if (remaining?.entry) throw new ApiError("pCloud deletion could not be verified.");
+  }
+}

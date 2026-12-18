@@ -4,9 +4,10 @@
   "private": true,
   "scripts": {
     "build": "node scripts/build.mjs",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit --noUnusedLocals --noUnusedParameters --noFallthroughCasesInSwitch --noImplicitReturns",
     "test": "npm run build && node --test test/*.test.cjs poc/oauth/main.test.js",
-    "check": "npm run typecheck && npm test"
+    "check": "npm run typecheck && npm test",
+    "package": "npm run build && python3 scripts/package.py"
   },
   "devDependencies": {
     "esbuild": "0.25.12",

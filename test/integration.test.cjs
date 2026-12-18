@@ -1,0 +1,223 @@
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs/promises");
+const { tmpdir } = require("node:os");
+const { join } = require("node:path");
+const { buildSync } = require("esbuild");
+
+// Assemble the four real modules in one bundle, preserving shared path registries.
+const { outputFiles } = buildSync({
+  stdin: {
+    contents: ["engine", "cloud", "local", "archive"].map(name => "export * from './" + name + "';").join("\n"),
+    resolveDir: join(__dirname, "../src")
+  },
+  bundle: true, platform: "browser", format: "cjs", write: false,
+  external: ["obsidian", "fs"],
+});
+const moduleFixture = { exports: {} };
+new Function("module", "exports", "require", outputFiles[0].text)(
+  moduleFixture, moduleFixture.exports,
+  id => {
+    if (id === "obsidian") return { Platform: { isDesktop: true } };
+    if (id === "fs") return { promises: fs };
+    throw new Error("Unexpected module: " + id);
+  }
+);
+const { Engine, Cloud, Local, Archive } = moduleFixture.exports;
+const signal = new AbortController().signal;
+const text = data => new TextDecoder().decode(data);
+const bytes = value => new TextEncoder().encode(value);
+
+function vaultAdapter(root) {
+  const absolute = path => join(root, path);
+  return {
+    getBasePath: () => root,
+    async stat(path) {
+      try {
+        const stat = await fs.stat(absolute(path));
+        return { type: stat.isDirectory() ? "folder" : "file", size: stat.size, mtime: stat.mtimeMs };
+      } catch (error) {
+        if (error.code === "ENOENT") return null;
+        throw error;
+      }
+    },
+    async list(path) {
+      const entries = await fs.readdir(absolute(path), { withFileTypes: true });
+      const fullPath = entry => path ? path + "/" + entry.name : entry.name;
+      return {
+        files: entries.filter(entry => !entry.isDirectory()).map(fullPath),
+        folders: entries.filter(entry => entry.isDirectory()).map(fullPath),
+      };
+    },
+    exists: path => fs.access(absolute(path)).then(() => true, () => false),
+    mkdir: path => fs.mkdir(absolute(path)),
+    read: path => fs.readFile(absolute(path), "utf8"),
+    write: (path, data) => fs.writeFile(absolute(path), data),
+    readBinary: async path => Uint8Array.from(await fs.readFile(absolute(path))).buffer,
+    writeBinary: (path, data) => fs.writeFile(absolute(path), new Uint8Array(data)),
+    rename: (source, destination) => fs.rename(absolute(source), absolute(destination)),
+    remove: path => fs.unlink(absolute(path)),
+    rmdir: (path, recursive) => fs.rm(absolute(path), { recursive }),
+  };
+}
+
+class FakePcloud {
+  entries = new Map();
+  nextId = 1;
+  mutations = 0;
+
+  folder(parentfolderid, name) {
+    const folderid = this.nextId++;
+    this.entries.set(folderid, { metadata: { isfolder: true, folderid, parentfolderid, name } });
+    return folderid;
+  }
+
+  file(parentfolderid, name, content) {
+    const data = typeof content === "string" ? bytes(content) : content;
+    const existing = this.child(parentfolderid, name);
+    const fileid = existing?.metadata.fileid ?? this.nextId++;
+    const metadata = {
+      fileid, parentfolderid, isfolder: false, name, size: data.length,
+      modified: new Date(Date.now()).toUTCString(),
+      hash: data.reduce((value, byte) => (value * 31 + byte) >>> 0, 0),
+    };
+    this.entries.set(fileid, { metadata, data });
+    return metadata;
+  }
+
+  child(parent, name) {
+    return [...this.entries.values()].find(entry => entry.metadata.parentfolderid === parent && entry.metadata.name === name);
+  }
+
+  async fetch(href, options) {
+    const url = new URL(href);
+    assert.equal(options.redirect, "error");
+    if (url.hostname === "c12.pcloud.com") {
+      assert.equal(options.credentials, "omit");
+      const file = this.entries.get(Number(url.pathname.slice(1)));
+      return new Response(file.data);
+    }
+    assert.equal(url.hostname, "eapi.pcloud.com");
+    const fields = options.body;
+    assert.equal(fields.get("access_token"), "mock-token");
+    const response = value => new Response(JSON.stringify({ result: 0, ...value }));
+    const folderid = Number(fields.get("folderid"));
+    const fileid = Number(fields.get("fileid"));
+    const file = this.entries.get(fileid);
+
+    switch (url.pathname) {
+      case "/listfolder": {
+        const folder = this.entries.get(folderid);
+        if (!folder?.metadata.isfolder) return response({ result: 2005 });
+        const contents = [...this.entries.values()]
+          .filter(entry => entry.metadata.parentfolderid === folderid)
+          .map(entry => entry.metadata);
+        return response({ metadata: { ...folder.metadata, contents } });
+      }
+      case "/getfilelink": return response({ hosts: ["c12.pcloud.com"], path: "/" + fileid });
+      case "/stat": return response({ metadata: file.metadata });
+      case "/createfolder": {
+        this.mutations++;
+        return response({ metadata: this.entries.get(this.folder(folderid, fields.get("name"))).metadata });
+      }
+      case "/uploadfile": {
+        this.mutations++;
+        const part = fields.get("file");
+        const metadata = this.file(folderid, part.name, new Uint8Array(await part.arrayBuffer()));
+        return response({ metadata: [metadata] });
+      }
+      case "/renamefile": {
+        this.mutations++;
+        const parent = Number(fields.get("tofolderid"));
+        const name = fields.get("toname");
+        const replaced = this.child(parent, name);
+        if (replaced) this.entries.delete(replaced.metadata.fileid);
+        file.metadata.parentfolderid = parent;
+        file.metadata.name = name;
+        return response({ metadata: {
+          ...file.metadata, deletedfileid: replaced ? String(replaced.metadata.fileid) : undefined,
+        } });
+      }
+      case "/deletefile":
+        this.mutations++;
+        this.entries.delete(fileid);
+        return response({ metadata: file.metadata });
+      default: throw new Error("Unexpected endpoint: " + url.pathname);
+    }
+  }
+}
+
+test("real stores and recovery archive cooperate through first sync, no-op, changes, deletions and recovery", async t => {
+  const root = await fs.mkdtemp(join(tmpdir(), "clearsync-integration-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const app = { vault: { adapter: vaultAdapter(root), configDir: ".obsidian" } };
+  await app.vault.adapter.mkdir(".obsidian");
+  await app.vault.adapter.mkdir("local");
+  await app.vault.adapter.write("local/first.md", "local original");
+
+  const provider = new FakePcloud();
+  const rootId = provider.folder(-1, "selected");
+  const nested = provider.folder(rootId, "remote");
+  provider.file(nested, "second.md", "remote original");
+  const originalFetch = global.fetch;
+  global.fetch = provider.fetch.bind(provider);
+  t.after(() => { global.fetch = originalFetch; });
+
+  const local = new Local(app);
+  const cloud = new Cloud({ region: "EU", account: "1", token: "mock-token" }, { id: rootId, path: "/selected" });
+  let archive = new Archive(app, "test-vault:EU:1:" + rootId);
+  let engine = new Engine(local, cloud, archive);
+  const preview = () => engine.preview(false, signal);
+  const sync = plan => engine.apply(plan, true, 30, signal, () => {});
+
+  const first = await preview();
+  assert.deepEqual(first.steps.map(step => [step.path, step.action]), [
+    ["local/first.md", "upload"], ["remote/second.md", "download"],
+  ]);
+  await sync(first);
+  assert.equal(text(await cloud.read("local/first.md", signal)), "local original");
+  assert.equal(await app.vault.adapter.read("remote/second.md"), "remote original");
+  assert.equal((await archive.snapshot()).size, 2);
+
+  // Restart against durable state and verify steady state does not mutate either side.
+  archive = new Archive(app, archive.scope);
+  engine = new Engine(local, cloud, archive);
+  const mutations = provider.mutations;
+  const historySize = (await archive.history()).length;
+  const steady = await preview();
+  assert.ok(steady.steps.every(step => step.action === "skip"));
+  await sync(steady);
+  assert.equal(provider.mutations, mutations);
+  assert.equal((await archive.history()).length, historySize);
+
+  await app.vault.adapter.write("local/first.md", "local edited");
+  provider.file(nested, "second.md", "remote edited");
+  const changed = await preview();
+  assert.deepEqual(changed.steps.map(step => step.action), ["upload", "download"]);
+  await sync(changed);
+  assert.equal(text(await cloud.read("local/first.md", signal)), "local edited");
+  assert.equal(await app.vault.adapter.read("remote/second.md"), "remote edited");
+  const editHistory = await archive.history();
+  const previous = editHistory.find(entry => entry.path === "local/first.md" && entry.backup);
+  assert.equal(await archive.previewText(previous.backup), "local original");
+
+  // Delete each file from a different side. Both unchanged survivors must be backed up.
+  await app.vault.adapter.remove("local/first.md");
+  provider.entries.delete(provider.child(nested, "second.md").metadata.fileid);
+  const deleted = await preview();
+  assert.deepEqual(deleted.steps.map(step => step.action), ["delete-remote", "delete-local"]);
+  await sync(deleted);
+  assert.equal(await cloud.read("local/first.md", signal), null);
+  assert.equal(await local.read("remote/second.md", signal), null);
+  assert.equal((await archive.snapshot()).size, 0);
+  const deleteHistory = await archive.history();
+  const backup = deleteHistory.find(entry => entry.outcome === "delete-local" && entry.backup);
+  assert.equal(await archive.previewText(backup.backup), "remote edited");
+
+  const recovered = await archive.restore(backup.backup, signal);
+  assert.notEqual(recovered, "remote/second.md");
+  assert.equal(await app.vault.adapter.read(recovered), "remote edited");
+  assert.equal(await local.read("remote/second.md", signal), null);
+  const recoveryPlan = await preview();
+  assert.deepEqual(recoveryPlan.steps.map(step => [step.path, step.action]), [[recovered, "upload"]]);
+});

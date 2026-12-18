@@ -1,0 +1,183 @@
+const {test} = require("node:test");
+const assert = require("node:assert/strict");
+const load = require("./load.cjs");
+globalThis.crypto ??= require("node:crypto").webcrypto;
+const {Engine} = load("engine");
+const {version, registerPath, validateCombined, validatePath} = load("paths");
+const signal = new AbortController().signal;
+const bytes = str => new TextEncoder().encode(str);
+
+class Store {
+    files = new Map();
+    fail = false;
+    reads = 0;
+    async set(path, value, mtime = 1000) { this.files.set(path, {data: bytes(value), mtime}); }
+    async scan() {
+        return new Map(await Promise.all([...this.files].map(async ([p, f]) => [p, await version(f.data, f.mtime)])));
+    }
+    async read(path) { this.reads++; return this.files.get(path)?.data ?? null; }
+    async write(path, data) {
+        if (this.fail) throw new Error("interrupted");
+        this.files.set(path, {data, mtime: 1000});
+    }
+    async remove(path) { this.files.delete(path); }
+}
+const setup = () => {
+    const local = new Store();
+    const remote = new Store();
+    const archive = {
+        scope: "root", baseline: new Map(), backups: [], events: [], saves: 0,
+        async snapshot() { return new Map(this.baseline); },
+        async save(baseline) { this.saves++; this.baseline = new Map(baseline); },
+        async backup(path, data) {
+            if (this.fail) throw new Error("backup failed");
+            this.backups.push([path, new TextDecoder().decode(data)]);
+            return "backup";
+        },
+        async record(entry) { this.events.push(entry); },
+        async prune() {},
+    };
+    return {local, remote, archive, engine: new Engine(local, remote, archive)};
+};
+const apply = (engine, plan, confirmed = false) => engine.apply(plan, confirmed, 30, signal, () => {});
+const action = (plan, path) => plan.steps.find(s => s.path === path)?.action;
+
+test("first sync copies both sides, preferences break same-second conflicts, steady state skips", async () => {
+    const {local, remote, archive, engine} = setup();
+    await local.set("z.md", "local");
+    await remote.set("a.png", "remote");
+    await local.set("conflict.md", "L", 1999);
+    await remote.set("conflict.md", "R", 1000);
+    const plan = await engine.preview(false, signal);
+    assert.deepEqual(plan.steps.map(s => s.path), ["a.png", "conflict.md", "z.md"]);
+    assert.equal(action(plan,"conflict.md"), "download");
+    assert.equal(archive.baseline.size, 0);
+    await apply(engine, plan);
+    assert.deepEqual(archive.backups, [["conflict.md","L"]]);
+    const steady = await engine.preview(false, signal);
+    assert.ok(steady.steps.every(s => s.action === "skip"));
+    const counts = [local.reads, remote.reads, archive.events.length, archive.saves];
+    await apply(engine, steady);
+    assert.deepEqual([local.reads, remote.reads, archive.events.length, archive.saves], counts);
+
+});
+test("one-sided edits and deletions follow baseline, concurrent edit beats deletion", async () => {
+    const {local, remote, engine} = setup();
+    for (const name of ["delete.md", "edit.md", "edit-delete.md"]) await local.set(name, "before");
+    await apply(engine, await engine.preview(false, signal));
+    local.files.delete("delete.md");
+    await remote.set("edit.md","after");
+    remote.files.delete("edit-delete.md");
+    await local.set("edit-delete.md","keep");
+    const plan = await engine.preview(false, signal);
+    assert.equal(action(plan,"delete.md"), "delete-remote");
+    assert.equal(action(plan,"edit.md"), "download");
+    assert.equal(action(plan,"edit-delete.md"), "upload");
+    await apply(engine, plan);
+    assert.equal(remote.files.has("delete.md"), false);
+});
+test("unavailable timestamps use preference, different valid seconds choose newest", async () => {
+    const {local, remote, engine} = setup();
+    await local.set("a.md","L",NaN);
+    await remote.set("a.md","R",2000);
+    await local.set("b.md","L",3000);
+    await remote.set("b.md","R",1000);
+    const plan = await engine.preview(true, signal);
+    assert.equal(action(plan,"a.md"),"upload");
+    assert.equal(action(plan,"b.md"),"upload");
+    assert.equal(action(await engine.preview(false,signal),"a.md"),"download");
+});
+test("backup failure leaves target untouched, stale plan and cross-root plan rejected", async () => {
+    const {local, remote, archive, engine} = setup();
+    await local.set("a","L");
+    await remote.set("a","R");
+    archive.fail = true;
+    await assert.rejects(apply(engine, await engine.preview(false, signal)), /backup failed/);
+    assert.equal(new TextDecoder().decode(await local.read("a")), "L");
+    const stale = await engine.preview(true,signal);
+    await remote.set("a","new");
+    await assert.rejects(apply(engine, stale), /changed/);
+    const other = new Engine(local, remote, {...archive, scope:"other"});
+    const plan = await other.preview(true,signal);
+    await assert.rejects(apply(engine,plan), /fresh/);
+});
+test("failed second operation preserves completed baseline and retry reconciles", async () => {
+    const {local, remote, archive, engine} = setup();
+    await local.set("a","one");
+    await remote.set("b","two");
+    local.fail = true;
+    await assert.rejects(apply(engine,await engine.preview(false,signal)), /interrupted/);
+    assert.ok(archive.baseline.has("a"));
+    assert.ok(!archive.baseline.has("b"));
+    local.fail = false;
+    await apply(engine,await engine.preview(false,signal));
+    assert.equal(archive.baseline.size,2);
+});
+test("large sync pauses before mutation and overlapping runs fail", async () => {
+    const {local, remote, engine} = setup();
+    for(let i=0;i<20;i++) await local.set(String(i),"file");
+    const plan = await engine.preview(false,signal);
+    assert.equal(plan.large,true);
+    await assert.rejects(apply(engine,plan), /confirmation/);
+    assert.equal(remote.files.size,0);
+    const syncing = apply(engine,plan,true);
+    await assert.rejects(engine.preview(false,signal), /already running/);
+    await syncing;
+});
+test("reject unsafe names and collisions across files and empty directories", () => {
+    for (const path of ["../a","/a","a\\b","a//b","CON.txt","a."]) assert.throws(() => validatePath(path), /Unsafe/);
+    const a = new Map();
+    const b = new Map();
+    registerPath(a,"Notes",true);
+    registerPath(b,"notes/a.md",false);
+    assert.throws(() => validateCombined(a,b), /Conflicting/);
+    const c = new Map();
+    registerPath(c,"Notes",false);
+    assert.throws(() => validateCombined(a,c), /Conflicting/);
+});
+
+test("local store stages writes, verifies expected contents, and excludes settings", async t => {
+    const fs = require("node:fs/promises");
+    const os = require("node:os");
+    const path = require("node:path");
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "clearsync-local-"));
+    t.after(() => fs.rm(root, {recursive:true, force:true}));
+    const abs = value => path.join(root,value);
+    const adapter = {
+        getBasePath: () => root,
+        stat: async value => {
+            const stat = await fs.stat(abs(value)).catch(err => {
+                if (err.code === "ENOENT") return null;
+                throw err;
+            });
+            return stat && {type:stat.isDirectory() ? "folder" : "file",size:stat.size,mtime:stat.mtimeMs};
+        },
+        list: async value => {
+            const entries = await fs.readdir(abs(value),{withFileTypes:true});
+            const full = entry => value ? value + "/" + entry.name : entry.name;
+            return {
+                files: entries.filter(entry => !entry.isDirectory()).map(full),
+                folders: entries.filter(entry => entry.isDirectory()).map(full)
+            };
+        },
+        exists: value => fs.access(abs(value)).then(() => true, () => false),
+        mkdir: value => fs.mkdir(abs(value)),
+        readBinary: async value => Uint8Array.from(await fs.readFile(abs(value))).buffer,
+        writeBinary: (value,data) => fs.writeFile(abs(value),new Uint8Array(data)),
+        rename: (from,to) => fs.rename(abs(from),abs(to)),
+        remove: value => fs.unlink(abs(value)),
+    };
+    const {Local} = load("local", {obsidian:{Platform:{isDesktop:true}},fs:{promises:fs}});
+    const local = new Local({vault:{configDir:"settings",adapter}});
+    await adapter.mkdir("settings");
+    await adapter.writeBinary("settings/config.json",bytes("private").buffer);
+    await local.write("notes/a.md",bytes("first"),undefined,signal);
+    const first = (await local.scan(signal)).get("notes/a.md");
+    assert.deepEqual([...await local.scan(signal)].map(([p])=>p),["notes/a.md"]);
+    await local.write("notes/a.md",bytes("second"),first,signal);
+    assert.equal(new TextDecoder().decode(await local.read("notes/a.md",signal)),"second");
+    await assert.rejects(local.write("notes/a.md",bytes("stale"),first,signal), /changed/);
+    await assert.rejects(local.write("SETTINGS/a.md",bytes("private"),undefined,signal), /Excluded/);
+    await fs.symlink(abs("settings/config.json"),abs("link.md"));
+    await assert.rejects(local.scan(signal), /Symbolic links/);
+});

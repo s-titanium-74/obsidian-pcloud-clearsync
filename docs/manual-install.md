@@ -1,67 +1,21 @@
-# Build and install ClearSync manually
+# Install or update the test plugin
 
-The plugin foundation supports Obsidian 1.11.5 or later on Windows and Android.
-Use a test vault for installation checks while sync functionality is in development.
+Use a new, disposable vault on Obsidian 1.11.5 or later. The Windows and Android smoke tests are pending. Keep other synchronization services off for this vault.
+
+## Install a test ZIP
+
+1. Extract the ZIP. It contains a folder named `pcloud-clearsync` with `main.js` and `manifest.json`.
+2. On Windows, open the vault folder in File Explorer. Copy that plugin folder into `.obsidian/plugins/`. Create the plugins directory if needed.
+3. On Android, use a disposable vault in shared device storage. Enable hidden folders in the file manager or transfer the files over USB from a computer. Use the same directory layout as on Windows.
+4. Check the final path is `.obsidian/plugins/pcloud-clearsync/main.js` beside the manifest. Substitute your configured vault settings directory if customized.
+5. Open **Settings → Community plugins**, allow community plugins in the test vault, restart Obsidian if necessary and enable **ClearSync for pCloud**. Follow the [device checklist](verification.md).
+
+For updates, disable the plugin, replace both files together and enable it again. To uninstall, disconnect, revoke access and disable the plugin before removing its folder. Backup files and history in the separate configuration subdirectory remain until removed manually.
 
 ## Build from source
 
-Install Node.js 24 and npm, clone the repository, and run these commands in the
-repository root:
+Use Node.js 24 and npm in the repository root. Run `npm ci` then `npm run check`. The two installation files are in `dist/`. An unconfigured build allows local checks but disables Connect.
 
-```sh
-npm ci
-npm run check
-```
+For a configured build set the environment variable `PCLOUD_APP_KEY` to the **public client ID** before running `npm run build`. Never supply a secret or token. Changing the key requires reauthorization and introduces a separate sync history. Keep the original build if you need its recovery history. The test app may only see its app folder.
 
-The checks compile TypeScript, bundle the production plugin, and run automated
-tests. To rebuild the installation files alone, run `npm run build`.
-The resulting files are `dist/main.js` and `dist/manifest.json`. Use both files
-from the same build.
-
-## Windows
-
-1. Open a test vault in Obsidian.
-2. In File Explorer, open the vault directory and create
-   `.obsidian/plugins/pcloud-clearsync/` if it does not already exist.
-3. Copy `main.js` and `manifest.json` from `dist/` into that directory.
-4. In Obsidian, open **Settings → Community plugins**. If restricted mode is
-   enabled, turn it off to allow community plugins. If necessary, reload Obsidian
-   to refresh the list of installed plugins.
-5. Enable **ClearSync for pCloud** and follow the smoke test below.
-
-## Android
-
-1. On a computer, follow the build instructions above.
-2. On Android, create or open a local test vault in Obsidian and locate its
-   directory in shared storage.
-3. Use USB file transfer or a file manager that can show hidden folders to copy
-   the two generated files into the vault's
-   `.obsidian/plugins/pcloud-clearsync/` directory. Create the directory if
-   necessary. If a file manager hides `.obsidian`, enable its hidden-files
-   option or use USB transfer to an accessible local vault.
-4. Open the test vault and follow the same **Settings → Community plugins**
-   steps as on Windows. Reload Obsidian if the plugin is missing from the list.
-
-If you customized the vault configuration folder using Obsidian's override
-setting, use that folder in place of `.obsidian`.
-
-## Smoke test
-
-On both devices:
-
-- Open the **ClearSync for pCloud** settings tab and confirm that it reports the
-  current installation status.
-- Open the command palette and run **ClearSync for pCloud: Show status**.
-  Confirm that Obsidian shows the same message.
-- Disable the plugin while its status notice is visible. The notice should
-  disappear and the command should no longer be available.
-- Enable the plugin again and confirm the command and settings tab return.
-
-The current foundation performs no pCloud authentication, network requests, or
-vault file changes. The settings tab describes that status.
-
-To update, disable the plugin, replace both files in the same installation
-directory, and re-enable it. To remove it, disable it and remove the
-`pcloud-clearsync` plugin directory.
-The [OAuth PoC](../poc/oauth/README.md) has a different plugin ID and can be
-installed separately.
+To create a ZIP and SHA-256 checksum run `npm run package` with Python 3 available as `python3` and the public key configured. Use a clean checkout for traceability. For release candidates, set the repository variable `PCLOUD_APP_KEY` to the approved public key and tag a reviewed commit with `v` followed by the manifest version. The checks workflow validates the tag and uploads the versioned package as an Actions artifact. Public release requires a separate review of the [verification gates](verification.md).
