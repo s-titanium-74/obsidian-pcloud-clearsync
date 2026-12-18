@@ -1,0 +1,9 @@
+{
+  "id": "pcloud-clearsync",
+  "name": "ClearSync for pCloud",
+  "version": "0.1.0",
+  "minAppVersion": "1.11.5",
+  "description": "Transparent, recoverable sync between Obsidian and pCloud.",
+  "author": "ClearSync for pCloud contributors",
+  "isDesktopOnly": false
+}
