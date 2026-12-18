@@ -164,10 +164,21 @@ test("local store stages writes, verifies expected contents, and excludes settin
         mkdir: value => fs.mkdir(abs(value)),
         readBinary: async value => Uint8Array.from(await fs.readFile(abs(value))).buffer,
         writeBinary: (value,data) => fs.writeFile(abs(value),new Uint8Array(data)),
-        rename: (from,to) => fs.rename(abs(from),abs(to)),
+        rename: async (from,to) => {
+            if (await adapter.exists(to)) throw new Error("Destination exists");
+            return fs.rename(abs(from),abs(to));
+        },
         remove: value => fs.unlink(abs(value)),
     };
-    const {Local} = load("local", {obsidian:{Platform:{isDesktop:true}},fs:{promises:fs}});
+    class FileSystemAdapter {}
+    Object.setPrototypeOf(adapter, FileSystemAdapter.prototype);
+    let refuseNativeRename = false;
+    const native = { ...fs, rename: (from,to) => {
+        if (refuseNativeRename) throw new Error("Raw private path: " + to);
+        return fs.rename(from,to);
+    }};
+    const platform = {isDesktop:true};
+    const {Local} = load("local", {obsidian:{Platform:platform,FileSystemAdapter},fs:{promises:native}});
     const local = new Local({vault:{configDir:"settings",adapter}});
     await adapter.mkdir("settings");
     await adapter.writeBinary("settings/config.json",bytes("private").buffer);
@@ -177,6 +188,20 @@ test("local store stages writes, verifies expected contents, and excludes settin
     await local.write("notes/a.md",bytes("second"),first,signal);
     assert.equal(new TextDecoder().decode(await local.read("notes/a.md",signal)),"second");
     await assert.rejects(local.write("notes/a.md",bytes("stale"),first,signal), /changed/);
+    const second = (await local.scan(signal)).get("notes/a.md");
+    refuseNativeRename = true;
+    await assert.rejects(local.write("notes/a.md",bytes("locked"),second,signal), {
+        message: "Unable to commit the local download. Close any apps using the file, check vault write access, and try a fresh sync preview."
+    });
+    assert.equal(new TextDecoder().decode(await local.read("notes/a.md",signal)),"second");
+    assert.deepEqual(await adapter.list("notes"), {files:["notes/a.md"], folders:[]});
+    // On mobile the adapter is authoritative. A replacement refusal leaves the old file intact.
+    refuseNativeRename = false;
+    platform.isDesktop = false;
+    await assert.rejects(local.write("notes/a.md",bytes("mobile"),second,signal), /Unable to commit/);
+    assert.equal(new TextDecoder().decode(await local.read("notes/a.md",signal)),"second");
+    assert.deepEqual(await adapter.list("notes"), {files:["notes/a.md"], folders:[]});
+    platform.isDesktop = true;
     await assert.rejects(local.write("SETTINGS/a.md",bytes("private"),undefined,signal), /Excluded/);
     await fs.symlink(abs("settings/config.json"),abs("link.md"));
     await assert.rejects(local.scan(signal), /Symbolic links/);

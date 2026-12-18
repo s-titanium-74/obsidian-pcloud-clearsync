@@ -14,11 +14,12 @@ const { outputFiles } = buildSync({
   bundle: true, platform: "browser", format: "cjs", write: false,
   external: ["obsidian", "fs"],
 });
+class FileSystemAdapter {}
 const moduleFixture = { exports: {} };
 new Function("module", "exports", "require", outputFiles[0].text)(
   moduleFixture, moduleFixture.exports,
   id => {
-    if (id === "obsidian") return { Platform: { isDesktop: true } };
+    if (id === "obsidian") return { FileSystemAdapter, Platform: { isDesktop: true } };
     if (id === "fs") return { promises: fs };
     throw new Error("Unexpected module: " + id);
   }
@@ -150,7 +151,7 @@ class FakePcloud {
 test("real stores and recovery archive cooperate through first sync, no-op, changes, deletions and recovery", async t => {
   const root = await fs.mkdtemp(join(tmpdir(), "clearsync-integration-"));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
-  const app = { vault: { adapter: vaultAdapter(root), configDir: ".obsidian" } };
+  const app = { vault: { adapter: Object.assign(new FileSystemAdapter(), vaultAdapter(root)), configDir: ".obsidian" } };
   await app.vault.adapter.mkdir(".obsidian");
   await app.vault.adapter.mkdir("local");
   await app.vault.adapter.write("local/first.md", "local original");

@@ -1,11 +1,14 @@
-import { Platform, type App, type DataAdapter } from "obsidian";
+import { FileSystemAdapter, Platform, type App, type DataAdapter } from "obsidian";
 import type { Snapshot, Store, Version } from "./types";
 import { checkSignal, excluded, registerPath, same, validatePath, version } from "./paths";
 import { SafeError } from "./errors";
 
 // Obsidian exposes a Node-backed adapter only on desktop.
 declare const require: (name: string) => {
-    promises: { lstat(path: string): Promise<{ isSymbolicLink(): boolean }> };
+    promises: {
+        lstat(path: string): Promise<{ isSymbolicLink(): boolean }>;
+        rename(source: string, target: string): Promise<void>;
+    };
 };
 
 export class Local implements Store {
@@ -105,6 +108,7 @@ export class Local implements Store {
         const before = await this.adapter.stat(path);
         if (!before) return null;
         if (before.type !== "file") throw new SafeError("Local path is no longer a file.");
+        await this.rejectLink(path);
         const data = new Uint8Array(await this.adapter.readBinary(path));
         const after = await this.adapter.stat(path);
         if (!after || after.type !== "file" || before.mtime !== after.mtime || before.size !== after.size
@@ -122,6 +126,22 @@ export class Local implements Store {
         }
     }
 
+    private async commitStage(stage: string, path: string, replacing: boolean): Promise<void> {
+        try {
+            // Obsidian's desktop adapter refuses to rename onto an existing file.
+            // Node can replace it in a single filesystem operation.
+            if (replacing && Platform.isDesktop && this.adapter instanceof FileSystemAdapter) {
+                const base = this.adapter.getBasePath();
+                const nodeRequire = require;
+                await nodeRequire("fs").promises.rename(base + "/" + stage, base + "/" + path);
+            } else {
+                await this.adapter.rename(stage, path);
+            }
+        } catch {
+            throw new SafeError("Unable to commit the local download. Close any apps using the file, check vault write access, and try a fresh sync preview.");
+        }
+    }
+
     async write(path: string, data: Uint8Array, expected: Version | undefined, signal: AbortSignal): Promise<void> {
         this.eligible(path);
         await this.verify(path, expected, signal);
@@ -133,9 +153,11 @@ export class Local implements Store {
             const staged = new Uint8Array(await this.adapter.readBinary(stage));
             const wanted = await version(data, null);
             if (!same(await version(staged, null), wanted)) throw new SafeError("Local staged download could not be verified.");
+            await this.verifyPath(stage);
+            await this.rejectLink(stage);
             await this.verify(path, expected, signal);
             checkSignal(signal);
-            await this.adapter.rename(stage, path);
+            await this.commitStage(stage, path, expected !== undefined);
             await this.verify(path, wanted, signal);
         } finally {
             if (await this.adapter.exists(stage)) await this.adapter.remove(stage);

@@ -14,13 +14,21 @@ Automated tests cover synthetic regional polling, late cancellation, folder sele
 | Denial, cancellation, expiry, backgrounding, restart and retry | Pending | Pending |
 | Keychain restart, vault isolation and protection at rest | Pending | Pending |
 | US and EU account access, nested root and content delivery | US app root and download passed. EU and nested roots pending | Pending |
-| First and repeated sync, conflict, deletion, backup and restore | Pending | Pending |
+| First and repeated sync, conflict, deletion, backup and restore | Passed for the cases below | Pending |
 | Interrupted transfer, stale preview, large changes and recovery | Pending | Pending |
 | Revocation verified by rejected subsequent access | Pending | Pending |
 
 ## Windows preview run
 
-Obsidian 1.15.1 on Windows, US region, test app with a dedicated folder. Direct polling, account verification and retrieval from SecretStorage after plugin reload succeeded. The initial picker incorrectly expected folder ID 0 in the response. Resolving the returned folder ID at discovery time allowed selection and persistence. The WebView returned pCloud result 7010 for a download-link request. The same read-only request and content download succeeded with Obsidian native networking. The preview showed one upload and one download, with no deletions or conflicts. No plan was applied. Full application restart, independent accounts, revocation and mutation tests remain pending.
+Obsidian 1.15.1 on Windows, US region, test app with a dedicated folder. Direct polling, account verification and retrieval from SecretStorage after plugin reload succeeded. The initial picker incorrectly expected folder ID 0 in the response. Resolving the returned folder ID at discovery time allowed selection and persistence. The WebView returned pCloud result 7010 for a download-link request. The same read-only request and content download succeeded with Obsidian native networking. The preview showed one upload and one download, with no deletions or conflicts. The approved plan completed both transfers. A second preview found both contents identical, with no changes pending.
+
+A separate disposable Markdown file was added and updated on the device. Both uploads succeeded. History showed the previous pCloud bytes. Concurrent edits selected the newer pCloud copy, but the first replacement attempt failed because the desktop adapter rejected renaming a staged file over an existing target. The device file remained intact and its backup was readable from history.
+
+After the desktop rename fix, a fresh preview and retry applied the newer pCloud content. History displayed the losing device version. When the device file was deleted and the pCloud version edited, the edited bytes returned to the device. A subsequent device deletion with no remote edits propagated to pCloud. The history view restored the deleted content to a separate file with identical bytes and left the original path absent. After removing the temporary recovered copy, the final preview showed both pre-existing files unchanged and no pending operations.
+
+A second run with matching modification times confirmed that the default preference selected the pCloud edit. Deleting the synced test file on pCloud then removed its unchanged device copy. The local backup matched the deleted content. The final preview again found only the two unchanged original files.
+
+Full application restart, independent accounts, revocation and the alternative device preference remain pending.
 
 ## Authorization and release decisions
 
