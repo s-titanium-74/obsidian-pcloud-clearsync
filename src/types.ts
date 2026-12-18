@@ -5,7 +5,7 @@ export interface Version { hash: string; size: number; mtime: number | null }
 export type Snapshot = Map<string, Version>;
 export type Action = "upload"|"download"|"delete-local"|"delete-remote"|"skip";
 export interface Step { path: string; local?: Version; remote?: Version; action: Action; reason: string; conflict: boolean }
-export interface Plan { baselineSize?: number; scope: string; steps: Step[]; large: boolean }
+export interface Plan { baselineSize?: number; limits?: Limits; scope: string; steps: Step[]; large: boolean }
 export interface Store {
  scan(signal: AbortSignal): Promise<Snapshot>;
  read(path: string, signal: AbortSignal): Promise<Uint8Array | null>;
@@ -19,5 +19,6 @@ export interface Progress { done: number; total: number; path: string }
 export type Mode = "manual" | "semi" | "auto";
 export type Choice = "local" | "remote" | "defer" | "planned";
 export type Policy = "ask" | "local" | "remote" | "newest" | "oldest";
-export interface SyncOptions { mode: Mode; policy: Policy; days: number; preferLocal: boolean }
-export interface Triggers { startup: boolean; resume: boolean; delay: number; interval: number }
+export interface Limits { changeLimit: number; deleteLimit: number }
+export interface SyncOptions extends Limits { mode: Mode; policy: Policy; days: number; preferLocal: boolean }
+export interface Triggers { startup: boolean; resume: boolean; delay: number; interval: number; minimum: number }

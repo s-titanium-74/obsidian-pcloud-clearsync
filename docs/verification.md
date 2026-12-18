@@ -30,6 +30,8 @@ A second run with matching modification times confirmed that the default prefere
 
 A later Windows run confirmed that the existing configuration migrated to manual review with all triggers off. With automatic non-conflicts enabled, an independent note was copied while a two-sided conflict remained pending. The review displayed both text versions. Selecting the device version updated pCloud, and a second conflict resolved automatically with the pCloud policy. The losing content from both operations was verified in history. Removing the two test files required large-deletion confirmation. A fresh preview showed two unchanged original files and no pending changes.
 
+The Windows status check showed the six grouped settings sections and local backup usage. Creating a temporary eligible note marked the vault pending in settings and the status bar with automatic triggers disabled. The pending indicator survived plugin reload. Removing the note and closing a read-only preview with no changes cleared the marker. No sync was applied in this check.
+
 Full application restart, independent accounts, revocation, optional trigger timing and automatic time-based policies remain pending on devices.
 
 ## Authorization and release decisions

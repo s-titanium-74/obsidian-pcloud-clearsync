@@ -22,7 +22,7 @@ class Store {
     }
     async remove(path) { this.files.delete(path); }
 }
-const setup = () => {
+const setup = limits => {
     const local = new Store();
     const remote = new Store();
     const archive = {
@@ -37,7 +37,7 @@ const setup = () => {
         async record(entry) { this.events.push(entry); },
         async prune() { this.prunes = (this.prunes ?? 0) + 1; },
     };
-    return {local, remote, archive, engine: new Engine(local, remote, archive)};
+    return {local, remote, archive, engine: new Engine(local, remote, archive, limits)};
 };
 const apply = (engine, plan, confirmed = false) => engine.apply(plan, confirmed, 30, signal, () => {});
 const action = (plan, path) => plan.steps.find(s => s.path === path)?.action;
@@ -123,6 +123,43 @@ test("large sync pauses before mutation and overlapping runs fail", async () => 
     const syncing = apply(engine,plan,true);
     await assert.rejects(engine.preview(false,signal), /already running/);
     await syncing;
+});
+
+test("custom change threshold follows the selected changes and cannot be bypassed by editing a preview", async () => {
+    const limits = {changeLimit: 2, deleteLimit: 5};
+    const {local, remote, engine} = setup(limits);
+    await local.set("a", "new");
+    await local.set("b", "new");
+    limits.changeLimit = 200;
+    const plan = await engine.preview(false, signal);
+    assert.equal(plan.large, true);
+    assert.deepEqual(plan.limits, {changeLimit: 2, deleteLimit: 5});
+    assert.equal(requiresConfirmation(plan, new Map()), true);
+    const choices = new Map([["a", "defer"]]);
+    assert.equal(requiresConfirmation(plan, choices), false);
+    plan.limits.changeLimit = 200;
+    await assert.rejects(apply(engine, plan), /confirmation/);
+    assert.equal(remote.files.size, 0);
+    await engine.apply(plan, false, 30, signal, () => {}, choices);
+    assert.deepEqual([...remote.files.keys()], ["b"]);
+});
+
+test("custom deletion threshold preserves percentage guard and invalid limits retain defaults", async () => {
+    const {local, remote, archive, engine} = setup({changeLimit: 50, deleteLimit: 1});
+    for (let i = 0; i < 8; i++) await local.set(String(i), "new");
+    await apply(engine, await engine.preview(false,signal));
+    local.files.delete("0");
+    const plan = await engine.preview(false, signal);
+    assert.equal(plan.large, true);
+    assert.equal(requiresConfirmation(plan, new Map([["0", "remote"]])), false);
+    await assert.rejects(apply(engine, plan), /confirmation/);
+    local.files.delete("1");
+    const permissive = new Engine(local, remote, archive, {changeLimit: 50, deleteLimit: 50});
+    const percentage = await permissive.preview(false, signal);
+    assert.equal(percentage.large, true);
+    const fallback = new Engine(local, remote, archive, {changeLimit: 0, deleteLimit: Infinity});
+    const defaulted = await fallback.preview(false, signal);
+    assert.deepEqual(defaulted.limits, {changeLimit: 20, deleteLimit: 5});
 });
 test("reject unsafe names and collisions across files and empty directories", () => {
     for (const path of ["../a","/a","a\\b","a//b","CON.txt","a."]) assert.throws(() => validatePath(path), /Unsafe/);

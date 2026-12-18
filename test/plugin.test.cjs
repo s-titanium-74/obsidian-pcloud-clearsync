@@ -15,19 +15,30 @@ test("the build contains the mobile-compatible production manifest", () => {
   assert.equal(manifest.isDesktopOnly, false);
 });
 
-function fixture() {
+function fixture(isDesktop = true) {
   const notices = [];
   const buttons = new Map();
   let secret = "";
   let modal;
   const element = () => ({
-    empty() { this.text = ""; buttons.clear(); },
-    createEl(tag, options) { this.text = options?.text; return {setText() {}}; },
+    children: [],
+    settings: new Map(),
+    empty() { this.text = ""; this.children = []; this.settings.clear(); buttons.clear(); },
+    createEl(tag, options) {
+      const child = Object.assign(element(), {tag, text: options?.text});
+      this.children.push(child);
+      return child;
+    },
+    setText(text) { this.text = text; },
+    setAttribute(key, value) { this[key] = value; },
+    addEventListener() {},
   });
   class Plugin {
     app = { secretStorage: {
       getSecret: () => secret, setSecret: (_, value) => { secret = value; },
-    } };
+    }, workspace: {onLayoutReady() {}}, loadLocalStorage() { return null; }, saveLocalStorage() {} };
+    addStatusBarItem() { return element(); }
+    addRibbonIcon(icon, title, click) { return this.ribbon = Object.assign(element(), {icon, title, click}); }
     commands = {};
     saved = null;
     loadData() { return this.saved; }
@@ -36,16 +47,26 @@ function fixture() {
     addCommand(command) { this.commands[command.id] = command.callback; }
   }
   class Setting {
-    setName() { return this; }
-    setDesc() { return this; }
+    constructor(container) { this.container = container; }
+    setName(name) { this.name = name; this.container.settings.set(name, this); return this; }
+    setDesc(description) { this.description = description; return this; }
+    setHeading() { this.heading = true; return this; }
     addButton(make) { make(this); return this; }
-    addDropdown() { return this; }
-    addToggle() { return this; }
-    addText() { return this; }
+    addDropdown(make) { make(this); return this; }
+    addToggle(make) { make(this); return this; }
+    addText(make) { make(this); return this; }
+    addOptions() { return this; }
+    setValue(value) { this.value = value; return this; }
+    onChange(callback) { this.change = callback; return this; }
+    descEl = element();
+    buttonEl = element();
+    inputEl = element();
+    selectEl = element();
+    toggleEl = element();
     setButtonText(label) { this.label = label; return this; }
     setDisabled() { return this; }
     setCta() { return this; }
-    onClick(callback) { buttons.set(this.label, callback); return this; }
+    onClick(callback) { this.click = callback; buttons.set(this.label, callback); return this; }
   }
   class Modal {
     contentEl = element();
@@ -59,10 +80,11 @@ function fixture() {
   }
   const module = { exports: {} };
   const context = {
-    module, AbortController, URLSearchParams, FormData, setTimeout, clearTimeout,
+    module, AbortController, URLSearchParams, FormData, setTimeout, clearTimeout, setInterval, clearInterval,
     require(name) {
       assert.equal(name, "obsidian");
-      return { Plugin, Notice, Modal, Setting, PluginSettingTab: class { containerEl = element(); } };
+      return { Plugin, Notice, Modal, Setting, Platform: {isDesktop},
+        getIcon: () => true, setIcon: (el, icon) => { el.icon = icon; }, PluginSettingTab: class { containerEl = element(); } };
     },
   };
   runInNewContext(source, context);
@@ -77,7 +99,7 @@ test("status, settings, cancellation and stale callbacks survive unload and relo
   assert.deepEqual(Object.keys(plugin.commands).sort(), ["cancel", "history", "show-status", "sync"]);
   const callback = plugin.commands["show-status"];
   callback();
-  assert.equal(notices[0].message, plugin.tab.containerEl.text);
+  assert.match(notices[0].message, /Disconnected from pCloud/);
   callback();
   assert.equal(notices[0].hidden, true);
   plugin.onunload();
@@ -156,5 +178,76 @@ test("new installs start semi-automatic, saved settings migrate to manual and pr
   assert.equal(plugin.prefs.mode,"auto");
   assert.equal(plugin.prefs.policy,"oldest");
   assert.equal(plugin.prefs.days,16);
+  plugin.onunload();
+});
+
+test("settings group controls, hide inactive timing and policy, and validate numeric values", async () => {
+  const {plugin} = fixture();
+  await plugin.onload();
+  plugin.tab.display();
+  const settings = plugin.tab.containerEl.settings;
+  assert.deepEqual([...settings.values()].filter(setting => setting.heading).map(setting => setting.name),
+    ["Connection", "Sync", "Automatic timing", "Backups and recovery", "Safety", "Advanced"]);
+  assert.equal(settings.has("Automatic conflict policy"), false);
+  assert.equal(settings.has("File change delay (seconds)"), false);
+  assert.equal(settings.has("Sync interval (minutes)"), false);
+  assert.equal(settings.has("Minimum automatic sync interval (seconds)"), false);
+  await plugin.update({mode: "auto", delay: 30, interval: 15});
+  assert.equal(settings.has("Automatic conflict policy"), true);
+  assert.equal(settings.get("File change delay (seconds)").value, "30");
+  assert.equal(settings.get("Sync interval (minutes)").value, "15");
+  assert.equal(settings.get("Minimum automatic sync interval (seconds)").value, "60");
+  const threshold = settings.get("Deletion threshold (files)");
+  threshold.change("0");
+  threshold.click();
+  assert.match(threshold.description, /Enter a whole number/);
+  assert.equal(plugin.prefs.deleteLimit, 5);
+  const diagnostics = plugin.tab.containerEl.children.find(child =>
+    child.tag === "details" && child.children[0].text === "Diagnostics");
+  assert.ok(diagnostics.children.find(child => child.tag === "pre"));
+  plugin.onunload();
+});
+
+test("mobile ribbon exposes observed pending state and a status command without triggering sync", async () => {
+  const {plugin, notices} = fixture(false);
+  const callbacks = new Map();
+  plugin.app.workspace.onLayoutReady = fn => fn();
+  plugin.app.vault = {
+    configDir: ".obsidian",
+    on: (event, fn) => { callbacks.set(event, fn); return event; },
+    offref: event => callbacks.delete(event),
+  };
+  await plugin.onload();
+  const appKey = plugin.auth.appKey;
+  plugin.app.secretStorage.setSecret("", JSON.stringify({
+    appKey, session: { account: "12", region: "US", token: "private-fixture" },
+  }));
+  plugin.prefs.roots[appKey + ":US-12"] = {id: 1, path: "/test"};
+  callbacks.get("modify")({path:"note.md"});
+  assert.equal(plugin.ribbon.icon,"cloud-alert");
+  assert.match(plugin.ribbon["aria-label"],/Pending/);
+  plugin.ribbon.click();
+  assert.match(notices[0].message,/Pending/);
+  assert.doesNotMatch(notices[0].message,/private-fixture|note.md/);
+  assert.equal(plugin.busy,"");
+  plugin.onunload();
+  assert.equal(callbacks.size,0);
+});
+
+test("migrate timing and safety settings without disabling large-change protection", async () => {
+  const {plugin} = fixture();
+  plugin.saved = { minimum: -10, deleteLimit:0, changeLimit:1.1, days:25, mode:"manual" };
+  await plugin.onload();
+  assert.equal(plugin.prefs.minimum,60);
+  assert.equal(plugin.prefs.changeLimit,20);
+  assert.equal(plugin.prefs.deleteLimit,5);
+  await plugin.update({minimum:0,changeLimit:12,deleteLimit:2});
+  plugin.onunload();
+  await plugin.onload();
+  assert.equal(plugin.prefs.minimum,0);
+  assert.equal(plugin.prefs.changeLimit,12);
+  assert.equal(plugin.prefs.deleteLimit,2);
+  assert.equal(plugin.prefs.mode,"manual");
+  assert.equal(plugin.prefs.days,25);
   plugin.onunload();
 });

@@ -1,4 +1,4 @@
-import { Notice, Plugin, requestUrl } from "obsidian";
+import { getIcon, Notice, Platform, Plugin, requestUrl, setIcon } from "obsidian";
 import { APP_KEY } from "./key";
 import { Auth } from "./auth";
 import { Cloud } from "./cloud";
@@ -9,7 +9,8 @@ import { ClearSyncSettingTab, pickRoot } from "./settings";
 import { showHistory, showSync } from "./sync-ui";
 import { safeMessage, SafeError } from "./errors";
 import type { Root, Session, SyncOptions, Triggers } from "./types";
-import { prepare } from "./policy";
+import { prepare, reviewOutcome, type SyncOutcome } from "./policy";
+import { SyncStatus } from "./status";
 import { schedule } from "./triggers";
 
 interface Preferences extends SyncOptions, Triggers {
@@ -26,7 +27,12 @@ function preferences(data: Partial<Preferences> | null): Preferences {
   const mode = data?.mode;
   const policy = data?.policy;
   const delay = Number(data?.delay), interval = Number(data?.interval);
+  const bounded = (value: unknown, min: number, max: number, fallback: number) =>
+    typeof value === "number" && Number.isInteger(value) && value >= min && value <= max ? value : fallback;
   const settings: Preferences = {
+    minimum: bounded(data?.minimum, 0, 3600, 60),
+    changeLimit: bounded(data?.changeLimit, 1, 10000, 20),
+    deleteLimit: bounded(data?.deleteLimit, 1, 10000, 5),
     // Existing vaults previously required confirmation for every change.
     mode: mode === "auto" || mode === "semi" ? mode : data == null ? "semi" : "manual",
     policy: policy === "local" || policy === "remote" || policy === "newest" || policy === "oldest"
@@ -57,6 +63,9 @@ export default class ClearSyncPlugin extends Plugin {
   private lifetime = new AbortController();
   private operation?: AbortController;
   busy = "";
+  private tracker!: SyncStatus;
+  private indicator?: HTMLElement;
+  private triggerClock: { lastStart?: number } = {};
   private stopTriggers?: () => void;
 
   async onload() {
@@ -66,9 +75,26 @@ export default class ClearSyncPlugin extends Plugin {
     this.auth = new Auth(this.app);
     this.tab = new ClearSyncSettingTab(this.app, this);
     this.addSettingTab(this.tab);
+    this.tracker = new SyncStatus(this.app, () => {
+      if (!life.signal.aborted) {
+        this.refreshIndicator();
+        this.tab.refreshState();
+      }
+    });
+    const showStatus = () => {
+      if (!life.signal.aborted) this.notify(this.syncState() + "\n" + this.status());
+    };
+    if (Platform.isDesktop) {
+      this.indicator = this.addStatusBarItem();
+      this.indicator.addEventListener("click", showStatus);
+    } else {
+      this.indicator = this.addRibbonIcon("cloud", "ClearSync status", showStatus);
+    }
+    this.tracker.start();
+    this.refreshIndicator();
     const command = (id: string, name: string, run: () => void) =>
       this.addCommand({ id, name, callback: () => { if (!life.signal.aborted) run(); } });
-    command("show-status", "Show status", () => this.notify(this.status()));
+    command("show-status", "Show status", showStatus);
     command("sync", "Sync", () => this.sync());
     command("history", "History and recovery", () => this.sync(true));
     command("cancel", "Cancel current operation", () => this.cancel());
@@ -83,11 +109,12 @@ export default class ClearSyncPlugin extends Plugin {
         const session = this.auth.session();
         if (session && this.root(session)) void this.sync(false, true);
       } catch (error) { this.notify(safeMessage(error)); }
-    }, () => !!this.operation);
+    }, () => !!this.operation, this.triggerClock);
   }
 
   onunload() {
     this.lifetime.abort();
+    this.tracker?.stop();
     this.stopTriggers?.();
     this.cancel();
     this.notice?.hide();
@@ -103,6 +130,48 @@ export default class ClearSyncPlugin extends Plugin {
 
   root(session: Session) { return this.prefs.roots[identity(session)]; }
 
+  private activeScope() {
+    const session = this.auth.session();
+    const root = session && this.root(session);
+    return session && root ? identity(session) + "-" + root.id : null;
+  }
+
+  async backupUsage() {
+    const scope = this.activeScope();
+    return scope ? new Archive(this.app, scope).usage() : null;
+  }
+
+  syncState(): string {
+    if (this.busy === "Sync" || this.busy === "Scheduled sync") return "Sync in progress";
+    try {
+      const session = this.auth.session();
+      if (!session) return "Disconnected";
+      const root = this.root(session);
+      return root ? this.tracker.label(identity(session) + "-" + root.id) : "Choose a folder";
+    } catch { return "Status unavailable"; }
+  }
+
+  private refreshIndicator() {
+    if (!this.indicator || this.lifetime.signal.aborted) return;
+    const state = this.syncState();
+    if (Platform.isDesktop) {
+      this.indicator.setText("ClearSync · " + state);
+    } else {
+      this.indicator.setAttribute("aria-label", "ClearSync · " + state);
+      let icon = "cloud";
+      try {
+        const scope = this.activeScope();
+        if (scope) icon = this.tracker.icon(scope);
+      } catch { icon = "alert-circle"; }
+      setIcon(this.indicator, getIcon(icon) ? icon : "cloud");
+    }
+  }
+
+  lastResult(): string {
+    const scope = this.activeScope();
+    return scope && this.prefs.results[scope] || "No sync recorded.";
+  }
+
   status() {
     try {
       const session = this.auth.session();
@@ -110,7 +179,7 @@ export default class ClearSyncPlugin extends Plugin {
       const root = this.root(session);
       const label = "Connected (" + session.region + ", account " + session.account + "). ";
       if (!root) return label + "Choose an existing folder.";
-      const last = this.prefs.results[identity(session) + "-" + root.id] ?? "No sync recorded.";
+      const last = this.lastResult();
       return label + root.path + " (ID " + root.id + "). " + last;
     } catch (error) { return safeMessage(error); }
   }
@@ -121,6 +190,7 @@ export default class ClearSyncPlugin extends Plugin {
     const operation = this.operation = new AbortController();
     this.busy = label;
     try {
+      this.refreshIndicator();
       this.tab.refresh();
       await action(operation.signal);
     } catch (error) {
@@ -128,6 +198,7 @@ export default class ClearSyncPlugin extends Plugin {
     } finally {
       this.operation = undefined;
       this.busy = "";
+      this.refreshIndicator();
       if (!this.lifetime.signal.aborted) this.tab.refresh();
     }
   }
@@ -141,7 +212,7 @@ export default class ClearSyncPlugin extends Plugin {
   update(values: Partial<SyncOptions & Triggers>) {
     return this.run("Saving settings", async () => {
       await this.persist(preferences({ ...this.prefs, ...values }));
-      if (!this.lifetime.signal.aborted && ["startup", "resume", "delay", "interval"].some(k => k in values)) {
+      if (!this.lifetime.signal.aborted && ["startup", "resume", "delay", "interval", "minimum"].some(k => k in values)) {
         this.configureTriggers(false);
       }
     });
@@ -184,24 +255,32 @@ export default class ClearSyncPlugin extends Plugin {
       const scope = identity(session) + "-" + root.id;
       const archive = new Archive(this.app, scope);
       if (history) return showHistory(this.app, archive, signal);
-      const local = new Local(this.app);
-      const engine = new Engine(local, new Cloud(session, root, path => local.excludes(path), requestUrl), archive);
+      const local = new Local(this.app, this.tracker);
+      const engine = new Engine(local, new Cloud(session, root, path => local.excludes(path), requestUrl), archive, this.prefs);
+      const tracker = this.tracker;
+      const generation = tracker.begin(scope);
+      let outcome: SyncOutcome = "cancelled";
       let last = "";
       try {
         if (scheduled) {
           const review = await prepare(engine, this.prefs, signal, () => {});
-          const pending = review.plan?.steps.some(step => step.action !== "skip");
+          outcome = reviewOutcome(review);
           last = new Date().toISOString() + " " + review.status;
-          if (pending) this.notify(review.status + " Run ClearSync: Sync to review.");
+          if (outcome === "pending") this.notify(review.status + " Run ClearSync: Sync to review.");
         } else {
           await showSync(this.app, root, engine, this.prefs, signal,
-            message => { last = new Date().toISOString() + " " + message; });
+            (message, state) => {
+              outcome = state;
+              last = new Date().toISOString() + " " + message;
+            });
         }
       } catch (error) {
+        outcome = signal.aborted ? "cancelled" : "failed";
         last = new Date().toISOString() + " " + (signal.aborted ? "Sync cancelled." : safeMessage(error));
         throw error;
       } finally {
-        if (last) await this.persist({ ...this.prefs, results: { ...this.prefs.results, [scope]: last } });
+        tracker.finish(scope, generation, outcome);
+        if (last && !signal.aborted) await this.persist({ ...this.prefs, results: { ...this.prefs.results, [scope]: last } });
       }
     });
   }

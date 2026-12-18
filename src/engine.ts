@@ -1,9 +1,18 @@
 import type { Archive } from "./archive";
 import { SafeError } from "./errors";
 import { checkSignal, excluded, same, validateCombined, validatePath, version } from "./paths";
-import type { Action, Choice, Plan, Progress, Snapshot, Step, Store, Version } from "./types";
+import type { Action, Choice, Limits, Plan, Progress, Snapshot, Step, Store, Version } from "./types";
 
 const running = new Set<string>();
+const defaultLimits: Limits = { changeLimit: 20, deleteLimit: 5 };
+
+function safeLimits(limits: Limits): Limits {
+    const { changeLimit, deleteLimit } = limits;
+    return {
+        changeLimit: Number.isSafeInteger(changeLimit) && changeLimit > 0 ? changeLimit : defaultLimits.changeLimit,
+        deleteLimit: Number.isSafeInteger(deleteLimit) && deleteLimit > 0 ? deleteLimit : defaultLimits.deleteLimit
+    };
+}
 
 function planStep(path: string, local: Version | undefined, remote: Version | undefined,
     previous: Version | undefined, preferLocal: boolean): Step {
@@ -67,14 +76,14 @@ function selectedSteps(plan: Plan, choices: ReadonlyMap<string, Choice>): Step[]
     return selected;
 }
 
-function largeChange(steps: readonly Step[], baselineSize: number): boolean {
+function largeChange(steps: readonly Step[], baselineSize: number, limits: Limits): boolean {
     const changes = steps.filter(step => step.action !== "skip").length;
     const deletions = steps.filter(step => step.action === "delete-local" || step.action === "delete-remote").length;
-    return changes >= 20 || deletions >= 5 || (deletions >= 2 && deletions >= baselineSize / 4);
+    return changes >= limits.changeLimit || deletions >= limits.deleteLimit || (deletions >= 2 && deletions >= baselineSize / 4);
 }
 
 export function requiresConfirmation(plan: Plan, choices: ReadonlyMap<string, Choice>): boolean {
-    return largeChange(selectedSteps(plan, choices), plan.baselineSize ?? 0);
+    return largeChange(selectedSteps(plan, choices), plan.baselineSize ?? 0, safeLimits(plan.limits ?? defaultLimits));
 }
 
 interface Preview {
@@ -85,8 +94,12 @@ interface Preview {
 
 export class Engine {
     private readonly previews = new WeakMap<Plan, Preview>();
+    private readonly limits: Limits;
 
-    constructor(private readonly local: Store, private readonly remote: Store, private readonly archive: Archive) {}
+    constructor(private readonly local: Store, private readonly remote: Store, private readonly archive: Archive,
+        limits: Limits = defaultLimits) {
+        this.limits = safeLimits(limits);
+    }
 
     private ignores(path: string): boolean {
         validatePath(path);
@@ -107,8 +120,8 @@ export class Engine {
         return {
             baseline, preferLocal,
             plan: {
-                scope: this.archive.scope, steps, baselineSize: baseline.size,
-                large: largeChange(steps, baseline.size)
+                scope: this.archive.scope, steps, baselineSize: baseline.size, limits: this.limits,
+                large: largeChange(steps, baseline.size, this.limits)
             }
         };
     }

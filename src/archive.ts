@@ -106,18 +106,28 @@ export class Archive {
     return data;
   }
 
-  async backup(path: string, data: Uint8Array, reason: string): Promise<string> {
-    validatePath(path);
-    if (excluded(path)) throw new SafeError("Excluded path cannot be backed up.");
-    const dir = await this.directory();
-    let size = data.byteLength;
+  private async backupBytes(dir: string): Promise<number> {
+    let size = 0;
     for (const folder of (await this.adapter.list(dir)).folders) {
       const name = folder.split("/").pop()!;
       if (!ID.test(name) && !(name.startsWith("pending-") && ID.test(name.slice(8)))) continue;
       const stat = await this.adapter.stat(`${folder}/data`);
       size += stat?.size ?? 0;
     }
-    if (size > LIMIT) throw new SafeError("The recovery storage limit (1 GiB) would be exceeded. Retain or export existing backups before retrying.");
+    return size;
+  }
+
+  async usage(): Promise<{bytes: number; limit: number}> {
+    const dir = await this.directory(false);
+    const bytes = await this.adapter.exists(dir) ? await this.backupBytes(dir) : 0;
+    return { bytes, limit: LIMIT };
+  }
+
+  async backup(path: string, data: Uint8Array, reason: string): Promise<string> {
+    validatePath(path);
+    if (excluded(path)) throw new SafeError("Excluded path cannot be backed up.");
+    const dir = await this.directory();
+    if (await this.backupBytes(dir) + data.byteLength > LIMIT) throw new SafeError("The recovery storage limit (1 GiB) would be exceeded. Retain or export existing backups before retrying.");
     const id = identifier();
     const staged = `${dir}/pending-${id}`;
     await this.adapter.mkdir(staged);

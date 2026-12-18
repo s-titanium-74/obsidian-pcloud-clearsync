@@ -103,9 +103,23 @@ test("backup capacity stops new writes and keeps prior backups", async t => {
     adapter.stat = async p => p.endsWith(id + "/data")
         ? {type:"file", size:1024*1024*1024, mtime:0}
         : stat(p);
+    assert.deepEqual(await archive.usage(), {bytes: 1024*1024*1024, limit: 1024*1024*1024});
     await assert.rejects(archive.backup("another.md", new Uint8Array([2]), "overwrite"), /storage limit/);
     assert.equal(await archive.available(id), true);
     assert.equal((await archive.history()).length, 1);
+});
+
+test("backup usage counts capacity-consuming staged data, isolates scopes, and creates nothing", async t => {
+    const {app, archive, adapter} = await fixture(t);
+    const limit = 1024*1024*1024;
+    assert.deepEqual(await archive.usage(), {bytes: 0, limit});
+    assert.deepEqual(await adapter.list(".obsidian"), {files:[], folders:[]});
+    await archive.backup("note.md", new Uint8Array([1, 2]), "delete");
+    const write = adapter.writeBinary;
+    adapter.writeBinary = async p => write(p, new Uint8Array([3, 4, 5]).buffer);
+    await assert.rejects(archive.backup("next.md", new Uint8Array([1]), "overwrite"), /integrity/);
+    assert.deepEqual(await archive.usage(), {bytes: 5, limit});
+    assert.deepEqual(await new Archive(app, "other").usage(), {bytes: 0, limit});
 });
 
 test("damaged committed state stops planning instead of appearing empty", async t => {
