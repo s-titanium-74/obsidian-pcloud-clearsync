@@ -4,12 +4,17 @@ Transparent, recoverable sync between Obsidian and pCloud.
 
 ## Project status
 
-ClearSync is in the design and feasibility testing stage. This README describes planned behavior. The plugin's operation and safeguards still need to be validated before it can be used with a production vault.
+ClearSync is in development. The installable plugin foundation provides a settings tab and a status command. Authentication and sync functionality are still planned, and the safeguards need to be validated before the plugin can be used with a production vault.
 
 - Display name — ClearSync for pCloud
 - Repository — `obsidian-pcloud-clearsync`
-- Proposed plugin ID — `pcloud-clearsync`
-- Current work — [Validate pCloud OAuth and callback behavior on Windows and Android (#1)](https://github.com/s-titanium-74/obsidian-pcloud-clearsync/issues/1)
+- Plugin ID — `pcloud-clearsync`
+- Plugin foundation — [Set up the production Obsidian plugin and development workflow (#19)](https://github.com/s-titanium-74/obsidian-pcloud-clearsync/issues/19)
+- OAuth feasibility — [Validate pCloud OAuth and callback behavior on Windows and Android (#1)](https://github.com/s-titanium-74/obsidian-pcloud-clearsync/issues/1)
+
+## Build and install
+
+For local development and testing on Windows and Android, follow the [manual build and installation guide](docs/manual-install.md). The production plugin is independent of the [OAuth proof of concept](poc/oauth/README.md).
 
 ## Goals
 

@@ -1,0 +1,21 @@
+{
+  "name": "pcloud-clearsync",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "npm run build && node --test test/*.test.cjs poc/oauth/main.test.js",
+    "check": "npm run typecheck && npm test"
+  },
+  "devDependencies": {
+    "esbuild": "0.25.12",
+    "obsidian": "1.11.4",
+    "typescript": "5.9.3"
+  },
+  "overrides": {
+    "obsidian": {
+      "moment": "2.31.0"
+    }
+  }
+}
