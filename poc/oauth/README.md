@@ -19,6 +19,7 @@ Each device run should record OS version, browser and version, Obsidian version,
 | --- | --- | --- |
 | Direct `poll_token` with app key only, followed by read-only `userinfo` | Passed | Passed on a subsequent attempt after an initial transport error |
 | Direct polling with the same app key and a separate account | Pending | Pending |
+| Dedicated app folder metadata (`/sample.png`) | Pending | Passed |
 | Direct code + S256, correct verifier, blank secret | Callback delivered. US token exchange rejected with pCloud result 1073 | Pending |
 | Direct code + S256, wrong verifier, blank secret | Pending | Pending |
 | Direct code + S256, missing verifier, blank secret | Pending | Pending |
@@ -63,6 +64,8 @@ The PoC follows the client-side polling flow in the [official JavaScript SDK](ht
 Before release, repeat the test with the same app key and a separate test account that does not own the app. Verify provider-side expiry, single use, and whether possession of the browser URL lets another client redeem the request. Local cancellation alone gives no evidence of provider-side invalidation. Keep request IDs, authorization URLs and tokens out of reports.
 
 ### Verify app folder access
+
+The Android tester confirmed the successful sample check. Before the device test, pCloud Drive showed `Applications/ObsidianClearSync verification/sample.png` with a size of 1,910 bytes. The Android PoC queried `/sample.png` after direct polling and `userinfo` succeeded. This confirms that metadata can be read from the dedicated app folder using the OAuth token. File contents, write operations, and access beyond the dedicated app folder remain untested.
 
 Place a test file named `sample.png` directly inside the dedicated pCloud app folder. In **Test pCloud poll_token**, enter the app key and select **Check sample.png**. After approval, the PoC checks `userinfo` and requests [file metadata](https://docs.pcloud.com/methods/file/stat.html) for `/sample.png` on the same regional host. Compare the reported size with the test file. A successful result establishes visibility within the app's API root. Access to other folders remains unverified. Record any error code separately from file absence.
 

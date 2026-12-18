@@ -56,7 +56,7 @@ The proof of concept obtained a token and completed a read-only account check on
 - Generate a fresh cryptographically random request ID for each attempt. Accept a result only for the active attempt in the initiating vault and discard late responses after cancellation or expiry.
 - Open authorization at `my.pcloud.com` and restrict API calls to `api.pcloud.com` and `eapi.pcloud.com`.
 - Keep request IDs, authorization URLs and tokens out of settings JSON, logs, diagnostics and synced files.
-- Verify the grant's actual permissions and revocation process. The test app requested a dedicated app folder. Access to existing folders elsewhere still needs verification.
+- Verify the grant's actual permissions and revocation process. The test app requested a dedicated app folder. An Android metadata check for a file in that folder succeeded. Access to existing folders elsewhere still needs verification.
 
 [Issue #1](https://github.com/s-titanium-74/obsidian-pcloud-clearsync/issues/1) tracks the acceptance criteria. The [OAuth proof of concept](poc/oauth/README.md) documents the findings and the remaining device tests.
 
