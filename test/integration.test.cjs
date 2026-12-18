@@ -63,6 +63,15 @@ function vaultAdapter(root) {
 }
 
 class FakePcloud {
+  listings = [];
+  recursive = true;
+  listing(folder, expand) {
+    const contents = [...this.entries.values()]
+      .filter(entry => entry.metadata.parentfolderid === folder.folderid)
+      .map(({metadata}) => expand && metadata.isfolder ? this.listing(metadata, true) : metadata);
+    return { ...folder, contents };
+  }
+
   entries = new Map();
   nextId = 1;
   mutations = 0;
@@ -110,10 +119,9 @@ class FakePcloud {
       case "/listfolder": {
         const folder = this.entries.get(folderid);
         if (!folder?.metadata.isfolder) return response({ result: 2005 });
-        const contents = [...this.entries.values()]
-          .filter(entry => entry.metadata.parentfolderid === folderid)
-          .map(entry => entry.metadata);
-        return response({ metadata: { ...folder.metadata, contents } });
+        const recursive = fields.get("recursive") === "1";
+        this.listings.push([folderid, recursive]);
+        return response({ metadata: this.listing(folder.metadata, recursive && this.recursive) });
       }
       case "/getfilelink": return response({ hosts: ["c12.pcloud.com"], path: "/" + fileid });
       case "/stat": return response({ metadata: file.metadata });
@@ -172,6 +180,7 @@ test("real stores and recovery archive cooperate through first sync, no-op, chan
   const sync = plan => engine.apply(plan, true, 30, signal, () => {});
 
   const first = await preview();
+  assert.deepEqual(provider.listings, [[rootId, true]]);
   assert.deepEqual(first.steps.map(step => [step.path, step.action]), [
     ["local/first.md", "upload"], ["remote/second.md", "download"],
   ]);
@@ -185,7 +194,14 @@ test("real stores and recovery archive cooperate through first sync, no-op, chan
   engine = new Engine(local, cloud, archive);
   const mutations = provider.mutations;
   const historySize = (await archive.history()).length;
+  // An ignored recursive flag must trigger a complete walk, never a deletion.
+  provider.listings.length = 0;
+  provider.recursive = false;
   const steady = await preview();
+  assert.deepEqual(provider.listings, [[rootId, true], [rootId, false], [nested, false],
+    [provider.child(rootId, "local").metadata.folderid, false]]);
+  assert.equal(steady.steps.length, 2);
+  provider.recursive = true;
   assert.ok(steady.steps.every(step => step.action === "skip"));
   await sync(steady);
   assert.equal(provider.mutations, mutations);

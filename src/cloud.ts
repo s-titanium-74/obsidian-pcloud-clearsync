@@ -1,4 +1,4 @@
-import { getContent, post, postContentLink, request, ApiError, type NativeDownload } from "./api";
+import { getContent, post, postContentLink, request, ApiError, RequestFailure, type NativeDownload } from "./api";
 import { checkSignal, excluded, registerPath, same, validatePath, version } from "./paths";
 import type { Root, Session, Snapshot, Store, Version, ScanCache } from "./types";
 
@@ -27,6 +27,26 @@ function verifyEntry(entry: Entry, parent: number): void {
       (entry.isfolder ? !validId(entry.folderid) : !validId(entry.fileid) || !validId(entry.size))) {
     throw new ApiError("Invalid pCloud folder listing.");
   }
+}
+
+function verifyFolder(metadata: Entry, id: number, discoverRoot = false):
+  { id: number; contents: Entry[] } {
+  if (!metadata || !validId(metadata.folderid) ||
+      (metadata.folderid !== id && !(discoverRoot && id === 0)) ||
+      metadata.isfolder !== true || metadata.isdeleted ||
+      !Array.isArray(metadata.contents)) {
+    throw new ApiError("pCloud returned an incomplete folder listing.");
+  }
+  const ids = new Set<string>();
+  const names = new Set<string>();
+  for (const entry of metadata.contents) {
+    verifyEntry(entry, metadata.folderid);
+    const identity = entry.isfolder ? "d" + entry.folderid : "f" + entry.fileid;
+    if (ids.has(identity) || names.has(entry.name)) throw new ApiError("Duplicate pCloud folder entries.");
+    ids.add(identity);
+    names.add(entry.name);
+  }
+  return { id: metadata.folderid, contents: metadata.contents };
 }
 
 function mtime(entry: Entry): number | null {
@@ -65,22 +85,7 @@ export class Cloud implements Store {
   private async listFolder(id: number, signal: AbortSignal, discoverRoot = false):
     Promise<{ id: number; contents: Entry[] }> {
     const { metadata } = await this.call<Metadata>("listfolder", { folderid: String(id) }, signal);
-    if (!metadata || !validId(metadata.folderid) ||
-        (metadata.folderid !== id && !(discoverRoot && id === 0)) ||
-        metadata.isfolder !== true || metadata.isdeleted ||
-        !Array.isArray(metadata.contents)) {
-      throw new ApiError("pCloud returned an incomplete folder listing.");
-    }
-    const ids = new Set<string>();
-    const names = new Set<string>();
-    for (const entry of metadata.contents) {
-      verifyEntry(entry, metadata.folderid);
-      const identity = entry.isfolder ? "d" + entry.folderid : "f" + entry.fileid;
-      if (ids.has(identity) || names.has(entry.name)) throw new ApiError("Duplicate pCloud folder entries.");
-      ids.add(identity);
-      names.add(entry.name);
-    }
-    return { id: metadata.folderid, contents: metadata.contents };
+    return verifyFolder(metadata, id, discoverRoot);
   }
 
   private async list(id: number, signal: AbortSignal): Promise<Entry[]> {
@@ -131,26 +136,63 @@ export class Cloud implements Store {
     return data;
   }
 
-  async scan(signal: AbortSignal): Promise<Snapshot> {
+  private async collect(signal: AbortSignal, recursiveRoot?: Entry[]) {
     const snapshot: Snapshot = new Map();
-    const versions: Snapshot = new Map();
-    const nextCache: ScanCache = new Map();
-    const folders = new Set<number>();
+    const folders = new Set<number>([this.root.id]);
+    const files = new Set<number>();
     const pending: { path: string; entry: Entry; key: string | null }[] = [];
-    const walk = async (id: number, prefix: string): Promise<void> => {
+    let incomplete = false;
+    const walk = async (id: number, prefix: string, included: boolean, children?: Entry[]): Promise<void> => {
       checkSignal(signal);
-      if (folders.has(id)) throw new ApiError("Repeated pCloud folder identity.");
-      folders.add(id);
-      for (const entry of await this.list(id, signal)) {
+      const entries = children ?? await this.list(id, signal);
+      for (const entry of entries) {
+        checkSignal(signal);
         const path = prefix + entry.name;
-        if (excluded(path) || this.omit(path)) continue;
-        registerPath(snapshot, path, entry.isfolder);
-        if (entry.isfolder) await walk(entry.folderid!, path + "/");
-        else pending.push({ path, entry, key: cacheKey(entry) });
+        const eligible = included && !excluded(path) && !this.omit(path);
+        if (eligible) registerPath(snapshot, path, entry.isfolder);
+        if (entry.isfolder) {
+          if (folders.has(entry.folderid!)) throw new ApiError("Repeated pCloud folder identity.");
+          folders.add(entry.folderid!);
+          if (children && entry.contents === undefined) {
+            // The provider ignored or only partially applied recursive=1.
+            incomplete = true;
+          } else if (children || eligible) {
+            const contents = children ? verifyFolder(entry, entry.folderid!).contents : undefined;
+            await walk(entry.folderid!, path + "/", eligible, contents);
+          }
+        } else {
+          if (files.has(entry.fileid!)) throw new ApiError("Repeated pCloud file identity.");
+          files.add(entry.fileid!);
+          if (children && entry.contents !== undefined) throw new ApiError("Invalid pCloud file listing.");
+          if (eligible) pending.push({ path, entry, key: cacheKey(entry) });
+        }
       }
     };
+    await walk(this.root.id, "", true, recursiveRoot);
+    return { snapshot, pending, incomplete };
+  }
+
+  private async scanListing(signal: AbortSignal) {
+    let recursive: Metadata;
     try {
-      await walk(this.root.id, "");
+      recursive = await this.call<Metadata>("listfolder", { folderid: String(this.root.id), recursive: "1" }, signal);
+    } catch (error) {
+      checkSignal(signal);
+      if (!(error instanceof RequestFailure)) throw error;
+      return this.collect(signal);
+    }
+    // Validate the root and every supplied child before allowing fallback.
+    // Only missing expansion permits a fresh traversal of the root.
+    const root = verifyFolder(recursive.metadata, this.root.id);
+    const tree = await this.collect(signal, root.contents);
+    return tree.incomplete ? this.collect(signal) : tree;
+  }
+
+  async scan(signal: AbortSignal): Promise<Snapshot> {
+    const versions: Snapshot = new Map();
+    const nextCache: ScanCache = new Map();
+    try {
+      const { snapshot, pending } = await this.scanListing(signal);
       let batch: typeof pending = [];
       let bytes = 0;
       const flush = async () => {
