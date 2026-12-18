@@ -180,7 +180,7 @@ export class Engine {
             if (same(local, baseline.get(path))) return;
             if (local) baseline.set(path, local);
             else baseline.delete(path);
-            await this.archive.save(baseline);
+            await this.archive.save(baseline, path);
             await this.archive.record({ path, time: Date.now(), reason, outcome: action });
             return;
         }
@@ -215,7 +215,7 @@ export class Engine {
         if (result) baseline.set(path, result);
         else baseline.delete(path);
         // Commit each reconciled file independently so interrupted runs can be retried.
-        await this.archive.save(baseline);
+        await this.archive.save(baseline, path);
         await this.archive.record({ path, time: Date.now(), reason, outcome: action, backup });
     }
 

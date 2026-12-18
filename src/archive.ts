@@ -34,6 +34,13 @@ function validHistory(entry: unknown): asserts entry is HistoryEntry {
 }
 
 export class Archive {
+  private checkpoints = new WeakMap<Snapshot, {
+    base: string;
+    checksum: string;
+    latest: string;
+    changes: Map<string, Version | null>;
+  }>();
+
   constructor(private app: App, readonly scope: string) {}
 
   private get adapter() { return this.app.vault.adapter; }
@@ -67,30 +74,79 @@ export class Archive {
     const latest = states[states.length - 1];
     if (!latest) return new Map();
     const saved: unknown = JSON.parse(await this.adapter.read(latest));
-    if (!isRecord(saved) || saved.format !== 1 || saved.scope !== this.scope || !isList(saved.entries)) throw new SafeError("Sync state is damaged.");
-    const checksum = (await version(new TextEncoder().encode(JSON.stringify(saved.entries)), null)).hash;
-    if (checksum !== saved.checksum) throw new SafeError("Sync state integrity verification failed.");
+    if (!isRecord(saved) || saved.scope !== this.scope) throw new SafeError("Sync state is damaged.");
     const result: Snapshot = new Map();
-    for (const row of saved.entries) {
-      if (!isList(row) || row.length !== 2 || typeof row[0] !== "string") throw new SafeError("Sync state is damaged.");
-      const [path, item] = row;
-      validatePath(path);
-      if (excluded(path) || !validVersion(item) || result.has(path)) throw new SafeError("Sync state is damaged.");
-      result.set(path, item);
+    if (saved.format === 1) {
+      await this.readBase(saved, result);
+      return result;
     }
+    if (saved.format !== 2 || typeof saved.base !== "string" || !STATE.test(saved.base)
+        || !isList(saved.changes) || saved.changes.length > 128) throw new SafeError("Sync state is damaged.");
+    const base = dir + "/" + saved.base;
+    if (base >= latest || !states.includes(base)) throw new SafeError("Sync state is missing its base.");
+    const checksum = await this.readBase(JSON.parse(await this.adapter.read(base)), result);
+    if (await this.digest([saved.base, checksum, saved.changes]) !== saved.checksum) {
+      throw new SafeError("Sync state integrity verification failed.");
+    }
+    this.applyRows(saved.changes, result, true);
     return result;
   }
 
-  async save(snapshot: Snapshot): Promise<void> {
+  private async digest(value: unknown): Promise<string> {
+    return (await version(new TextEncoder().encode(JSON.stringify(value)), null)).hash;
+  }
+
+  private async readBase(saved: unknown, result: Snapshot): Promise<string> {
+    if (!isRecord(saved) || saved.format !== 1 || saved.scope !== this.scope || !isList(saved.entries)) throw new SafeError("Sync state is damaged.");
+    const checksum = await this.digest(saved.entries);
+    if (checksum !== saved.checksum) throw new SafeError("Sync state integrity verification failed.");
+    this.applyRows(saved.entries, result, false);
+    return checksum;
+  }
+
+  private applyRows(rows: unknown[], result: Snapshot, delta: boolean): void {
+    const seen = delta ? new Set<string>() : result;
+    for (const row of rows) {
+      if (!isList(row) || row.length !== 2 || typeof row[0] !== "string") throw new SafeError("Sync state is damaged.");
+      const [path, item] = row;
+      validatePath(path);
+      if (excluded(path) || seen.has(path)) throw new SafeError("Sync state is damaged.");
+      if (seen instanceof Set) seen.add(path);
+      if (delta && item === null) result.delete(path);
+      else if (validVersion(item)) result.set(path, item);
+      else throw new SafeError("Sync state is damaged.");
+    }
+  }
+
+  // The engine changes exactly one path between saves on the same baseline.
+  // Each delta independently references one full snapshot, never another delta.
+  async save(snapshot: Snapshot, changedPath?: string): Promise<void> {
     const dir = await this.directory();
     const states = await this.states(dir);
     const latest = states[states.length - 1];
     const sequence = latest ? Number(STATE.exec(latest.split("/").pop()!)![1]) + 1 : 1;
+    if (sequence > 999999999999) throw new SafeError("Sync state sequence exhausted.");
     const path = `${dir}/state-${String(sequence).padStart(12, "0")}.json`;
-    const entries = [...snapshot];
-    const checksum = (await version(new TextEncoder().encode(JSON.stringify(entries)), null)).hash;
-    await this.commitJson(path, { format: 1, scope: this.scope, entries, checksum });
-    for (const old of states) await this.adapter.remove(old);
+    const previous = this.checkpoints.get(snapshot);
+    this.checkpoints.delete(snapshot);
+    let keep: string | undefined;
+    if (changedPath && previous && previous.latest === latest && previous.changes.size < 128
+        && snapshot.size >= 256) {
+      if (!states.includes(previous.base)) throw new SafeError("Sync state is missing its base.");
+      previous.changes.set(changedPath, snapshot.get(changedPath) ?? null);
+      const base = previous.base.split("/").pop()!;
+      const changes = [...previous.changes];
+      const checksum = await this.digest([base, previous.checksum, changes]);
+      await this.commitJson(path, { format: 2, scope: this.scope, base, changes, checksum });
+      keep = previous.base;
+      this.checkpoints.set(snapshot, { ...previous, latest: path });
+    } else {
+      const entries = [...snapshot];
+      const checksum = await this.digest(entries);
+      await this.commitJson(path, { format: 1, scope: this.scope, entries, checksum });
+      this.checkpoints.set(snapshot, { base: path, checksum, latest: path, changes: new Map() });
+    }
+    for (const old of states) if (old !== keep) await this.adapter.remove(old);
   }
 
   private async backupMetadata(dir: string, id: string): Promise<Backup> {

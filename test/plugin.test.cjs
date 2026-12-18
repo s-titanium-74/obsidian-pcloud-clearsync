@@ -90,7 +90,7 @@ function fixture(isDesktop = true) {
   const module = { exports: {} };
   const context = {
     activeDocument: {createDocumentFragment: element, createElement: element},
-    module, AbortController, URLSearchParams, FormData, setTimeout, clearTimeout, setInterval, clearInterval,
+    module, AbortController, URLSearchParams, FormData, window: {setTimeout, clearTimeout, setInterval, clearInterval},
     require(name) {
       assert.equal(name, "obsidian");
       return { Plugin, Notice, Modal, Setting, Platform: {isDesktop},

@@ -137,3 +137,55 @@ test("damaged committed state stops planning instead of appearing empty", async 
     await adapter.write(state, JSON.stringify(parsed));
     await assert.rejects(archive.snapshot(), /integrity/);
 });
+
+test("bounded checkpoints replay edits and deletions and survive interruption and compaction", async t => {
+    const {app, archive, adapter} = await fixture(t);
+    const initial = await version(new Uint8Array([1]), null);
+    const changed = await version(new Uint8Array([2]), null);
+    const snapshot = new Map(Array.from({length: 300}, (_, i) => [i + ".md", initial]));
+    const restart = () => new Archive(app, archive.scope).snapshot();
+    await archive.save(snapshot);
+    snapshot.delete("1.md");
+    await archive.save(snapshot, "1.md");
+    snapshot.set("2.md", changed);
+    await archive.save(snapshot, "2.md");
+    assert.deepEqual(await restart(), snapshot);
+    const [dir] = (await adapter.list(".obsidian/pcloud-clearsync-archive")).folders;
+    const states = async () => (await adapter.list(dir)).files.filter(f => f.endsWith(".json")).sort();
+    const [base, delta] = await states();
+    assert.ok((await adapter.read(delta)).length < (await adapter.read(base)).length / 10);
+    for (const file of [base, delta]) {
+        const text = await adapter.read(file);
+        const state = JSON.parse(text);
+        if (state.format === 1) state.entries.pop();
+        else state.changes.pop();
+        await adapter.write(file, JSON.stringify(state));
+        await assert.rejects(restart(), /integrity/);
+        await adapter.write(file, text);
+    }
+    for (let i = 3; i <= 129; i++) {
+        snapshot.set(i + ".md", changed);
+        await archive.save(snapshot, i + ".md");
+    }
+    assert.equal((await states()).length, 1);
+    assert.deepEqual(await restart(), snapshot);
+    const committed = new Map(snapshot);
+    snapshot.delete("130.md");
+    adapter.rename = async () => { throw new Error("interrupted"); };
+    await assert.rejects(archive.save(snapshot, "130.md"), /interrupted/);
+    assert.deepEqual(await restart(), committed);
+});
+
+test("an incomplete checkpoint pair cannot silently reset the sync baseline", async t => {
+    const {app, archive, adapter} = await fixture(t);
+    const entry = await version(new Uint8Array([9]), null);
+    const files = new Map(Array.from({length: 256}, (_, i) => [i + ".md", entry]));
+    await archive.save(files);
+    files.set("extra.md", entry);
+    await archive.save(files, "extra.md");
+    const [dir] = (await adapter.list(".obsidian/pcloud-clearsync-archive")).folders;
+    const [base, changes] = (await adapter.list(dir)).files.sort();
+    assert.equal(JSON.parse(await adapter.read(changes)).format, 2);
+    await adapter.remove(base);
+    await assert.rejects(new Archive(app, archive.scope).snapshot(), /missing its base/);
+});

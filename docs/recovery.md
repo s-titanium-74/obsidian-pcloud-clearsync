@@ -11,3 +11,9 @@ The default retention is 30 days. Applying a validated plan in any mode removes 
 Open **Sync history**. **View saved text** displays the verified contents of Markdown and plain text backups up to 1 MiB. Select **Restore and open separate copy** for any backup. ClearSync verifies the archived bytes and writes a uniquely named recovered file in the vault root, then opens it when Obsidian recognizes the file. A recovered file is a normal vault file and may be picked up by future syncs. The original path appears in history.
 
 Backups are ordinary, unencrypted local files. Loss of the device, the vault configuration directory, or storage corruption can also remove their recovery value. Keep independent vault backups. Device shutdown durability depends on the Obsidian filesystem adapter and the underlying filesystem; staged writes are verified through that adapter, which does not expose a disk flush operation.
+
+## Checkpoint compatibility
+
+A sync run starts by writing a full checkpoint on the first baseline change. At 256 files or more it can then write a cumulative record of up to 128 changed paths, including deletions. Each record references one retained full checkpoint. Both are required to reconstruct the latest state. ClearSync verifies the base and the changes before using them. Missing referenced data or failed verification stops the sync.
+
+The current build reads older full checkpoints. Older builds cannot read a format 2 change record. Before upgrading, save independent copies of both trees and the entire configuration directory. If you need to revert, follow the [rollback procedure](release.md#rollback) with a compatible snapshot. Never delete just the newest record.

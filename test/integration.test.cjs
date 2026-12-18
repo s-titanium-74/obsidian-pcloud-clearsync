@@ -12,6 +12,7 @@ const { outputFiles } = buildSync({
     resolveDir: join(__dirname, "../src")
   },
   bundle: true, platform: "browser", format: "cjs", write: false,
+  define: {window: "globalThis"},
   external: ["obsidian", "fs"],
 });
 class FileSystemAdapter {}

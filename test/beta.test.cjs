@@ -15,7 +15,7 @@ test("unsupported iOS stops before loading vault data or registering commands", 
   };
   runInNewContext(readFileSync(join(__dirname, "../dist/main.js"), "utf8"), {
     module, require: name => { assert.equal(name, "obsidian"); return mock; },
-    AbortController, clearInterval, clearTimeout,
+    AbortController, window: {clearInterval, clearTimeout},
   });
   const plugin = new module.exports.default();
   await plugin.onload();
@@ -27,7 +27,7 @@ test("unsupported iOS stops before loading vault data or registering commands", 
 test("regional identity must be scalar and credential failures never echo response values", async t => {
   const oldFetch = global.fetch, oldWindow = global.window;
   t.after(() => { global.fetch = oldFetch; global.window = oldWindow; });
-  global.window = { open() {} };
+  global.window = { setTimeout, clearTimeout, open() {} };
   const secret = "fixture-sensitive-value";
   let writes = 0, identityChecks = 0;
   const storage = {getSecret: () => "", setSecret() { writes++; throw Error(secret); }};

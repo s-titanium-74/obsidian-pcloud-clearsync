@@ -35,7 +35,7 @@ function load(src) {
       resolveDir: src,
     },
     bundle: true, platform: "browser", format: "cjs", write: false,
-    external: ["obsidian", "fs"],
+    external: ["obsidian", "fs"], define: { window: "globalThis" },
   });
   const fixture = { exports: {} };
   new Function("module", "exports", "require", outputFiles[0].text)(fixture, fixture.exports, id => {

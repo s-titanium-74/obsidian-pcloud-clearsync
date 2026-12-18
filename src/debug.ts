@@ -14,9 +14,9 @@ const logLimit = 100;
 export class SyncDebug {
   private readonly lines: string[] = [];
   private pending?: { trigger: Trigger; due: number; limited: boolean };
-  private countdownTimer?: ReturnType<typeof setInterval>;
+  private countdownTimer?: number;
   private notice?: Notice;
-  private noticeTimer?: ReturnType<typeof setTimeout>;
+  private noticeTimer?: number;
   private lastNotice?: { message: string; time: number };
   private lastBusyNotice = -Infinity;
 
@@ -39,7 +39,7 @@ export class SyncDebug {
   }
 
   private hideNotice(): void {
-    clearTimeout(this.noticeTimer);
+    window.clearTimeout(this.noticeTimer);
     this.noticeTimer = undefined;
     this.notice?.hide();
     this.notice = undefined;
@@ -51,8 +51,8 @@ export class SyncDebug {
     this.lastNotice = { message, time: now };
     if (this.notice && this.notice.containerEl?.isConnected !== false) this.notice.setMessage(message);
     else this.notice = new Notice(message, 0);
-    clearTimeout(this.noticeTimer);
-    this.noticeTimer = setTimeout(() => this.hideNotice(), noticeDuration);
+    window.clearTimeout(this.noticeTimer);
+    this.noticeTimer = window.setTimeout(() => this.hideNotice(), noticeDuration);
   }
 
   record(message: string, notify = false): void {
@@ -68,13 +68,13 @@ export class SyncDebug {
 
   private wait(trigger: Trigger, due: number, limited: boolean): void {
     this.pending = { trigger, due, limited };
-    clearInterval(this.countdownTimer);
+    window.clearInterval(this.countdownTimer);
     this.countdownTimer = undefined;
     if (due > Date.now()) {
-      this.countdownTimer = setInterval(() => {
+      this.countdownTimer = window.setInterval(() => {
         if (!this.activeOptions()?.debugCountdown) return;
         if (this.pending && this.pending.due <= Date.now()) {
-          clearInterval(this.countdownTimer);
+          window.clearInterval(this.countdownTimer);
           this.countdownTimer = undefined;
         }
         this.refresh();
@@ -119,7 +119,7 @@ export class SyncDebug {
   stopCountdown(): void {
     const changed = this.pending !== undefined;
     this.pending = undefined;
-    clearInterval(this.countdownTimer);
+    window.clearInterval(this.countdownTimer);
     this.countdownTimer = undefined;
     if (changed) this.refresh();
   }

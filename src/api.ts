@@ -18,9 +18,10 @@ export async function request<T>(url: string, init: RequestInit, signal: AbortSi
   const cancel = () => controller.abort();
   signal.addEventListener("abort", cancel, { once: true });
   if (signal.aborted) cancel();
-  const timer = setTimeout(cancel, timeout);
+  const timer = window.setTimeout(cancel, timeout);
   try {
     if (controller.signal.aborted) throw new SafeError("Request cancelled.");
+    // requestUrl exposes no redirect, cookie or abort controls for authenticated requests.
     const response = await fetch(url, {
       ...init, signal: controller.signal, credentials: "omit", redirect: "error",
       referrerPolicy: "no-referrer", cache: "no-store",
@@ -33,7 +34,7 @@ export async function request<T>(url: string, init: RequestInit, signal: AbortSi
     if (error instanceof SafeError) throw error;
     throw new RequestFailure("pCloud transport or response failed. Check connectivity and retry.");
   } finally {
-    clearTimeout(timer);
+    window.clearTimeout(timer);
     signal.removeEventListener("abort", cancel);
   }
 }
@@ -99,7 +100,7 @@ async function nativeRequest<T>(native: NativeDownload, params: RequestUrlParam,
     cancel = () => reject(new SafeError("Request cancelled or timed out."));
   });
   signal.addEventListener("abort", cancel, { once: true });
-  const timer = setTimeout(cancel, timeout);
+  const timer = window.setTimeout(cancel, timeout);
   const deadline = Date.now() + timeout;
   try {
     // Obsidian's native API exposes neither a redirect mode nor an abort signal.
@@ -113,7 +114,7 @@ async function nativeRequest<T>(native: NativeDownload, params: RequestUrlParam,
     if (error instanceof SafeError) throw error;
     throw new SafeError("pCloud download transport or response failed. Check connectivity and retry.");
   } finally {
-    clearTimeout(timer);
+    window.clearTimeout(timer);
     signal.removeEventListener("abort", cancel);
   }
 }

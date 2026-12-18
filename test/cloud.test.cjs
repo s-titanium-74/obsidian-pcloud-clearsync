@@ -15,7 +15,7 @@ test("polling validates account and region, persists only through SecretStorage,
   let saved = "";
   const app = { secretStorage: { getSecret: () => saved, setSecret: (_, value) => { saved = value; } } };
   let browserUrl;
-  global.window = { open: href => { browserUrl = new URL(href); } };
+  global.window = { setTimeout, clearTimeout, open: href => { browserUrl = new URL(href); } };
   global.fetch = async (href, options) => {
     const url = new URL(href);
     assert.equal(options.redirect, "error");
@@ -196,7 +196,7 @@ test("cancelled authorization rejects late regional responses and a fresh attemp
   let saved = "";
   const app = { secretStorage: { getSecret: () => saved, setSecret: (_, value) => { saved = value; } } };
   const issuedIds = [];
-  global.window = { open: href => { issuedIds.push(new URL(href).searchParams.get("request_id")); } };
+  global.window = { setTimeout, clearTimeout, open: href => { issuedIds.push(new URL(href).searchParams.get("request_id")); } };
   const pending = [];
   global.fetch = () => new Promise(resolve => pending.push(resolve));
   const auth = new Auth(app, "test-key");
@@ -386,7 +386,7 @@ test("remote scan bounds concurrent downloads and discards aborted batches", asy
     active++;
     peak = Math.max(active, peak);
     try {
-      await new Promise(resolve => setTimeout(resolve, 5));
+      await new Promise(resolve => setTimeout(resolve, url.pathname === "/0" ? 15 : 5));
       if (controller) controller.abort();
       if (fail) throw new Error("transport");
       return new Response("abc");
@@ -396,6 +396,7 @@ test("remote scan bounds concurrent downloads and discards aborted batches", asy
   assert.equal(downloads, entries.length);
   assert.equal(peak, 3);
   assert.equal(cache.size, entries.length);
+  assert.deepEqual([...cache.keys()], entries.map(entry => entry.name));
   await cloud.scan(signal());
   assert.equal(downloads, entries.length);
   for (const entry of entries) entry.hash += 100;
@@ -581,4 +582,33 @@ test("request timeout is a retryable request failure for recursive listing fallb
     options.signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
   });
   await assert.rejects(post("US", "listfolder", { folderid: "7", recursive: "1" }, signal(), 5), RequestFailure);
+});
+
+test("revoked grants and transport errors keep credentials out of error messages", async t => {
+  const {post} = load("api");
+  const original = global.fetch;
+  t.after(() => { global.fetch = original; });
+  const calls = [];
+  global.fetch = async (url, options) => {
+    calls.push({url, options});
+    if (calls.length === 1) return json({result: 2000, error: session.token});
+    throw new Error("Failed to send " + options.body.toString());
+  };
+  for (const message of [/pCloud result 2000/, /transport or response failed/]) {
+    await assert.rejects(post("EU", "userinfo", {access_token: session.token}, signal()), error => {
+      assert.doesNotMatch(error.message, /synthetic-token|access_token/);
+      assert.match(error.message, message);
+      return true;
+    });
+  }
+  assert.equal(calls.length, 2);
+  for (const {url, options} of calls) {
+    assert.equal(url, "https://eapi.pcloud.com/userinfo");
+    assert.equal(options.method, "POST");
+    assert.equal(options.body.get("access_token"), session.token);
+    assert.equal(options.redirect, "error");
+    assert.equal(options.credentials, "omit");
+    assert.equal(options.referrerPolicy, "no-referrer");
+    assert.equal(options.cache, "no-store");
+  }
 });

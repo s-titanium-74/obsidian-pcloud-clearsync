@@ -12,8 +12,8 @@ export function schedule(app: App, triggers: Triggers, run: (trigger: Trigger) =
   observe?: (trigger: Trigger, phase: TriggerPhase, due: number, limited: boolean) => void): () => void {
   if (!triggers.startup && !triggers.resume && !triggers.delay && !triggers.interval) return () => {};
   let closed = false;
-  let pending: ReturnType<typeof setTimeout> | undefined;
-  let interval: ReturnType<typeof setInterval> | undefined;
+  let pending: number | undefined;
+  let interval: number | undefined;
   const refs: EventRef[] = [];
 
   const minimum = (triggers.minimum ?? 0) * 1000;
@@ -26,7 +26,7 @@ export function schedule(app: App, triggers: Triggers, run: (trigger: Trigger) =
       report(trigger, "busy", Date.now(), false);
       return;
     }
-    clearTimeout(pending);
+    window.clearTimeout(pending);
     const now = Date.now();
     const remaining = clock.lastStart === undefined ? 0 : Math.max(0, minimum - (now - clock.lastStart));
     const wait = Math.max(delay, remaining);
@@ -37,7 +37,7 @@ export function schedule(app: App, triggers: Triggers, run: (trigger: Trigger) =
       if (busy()) {
         // A request held for the minimum interval may still be waiting for an operation to finish.
         if (remaining > 0) {
-          pending = setTimeout(fire, 1000);
+          pending = window.setTimeout(fire, 1000);
           report(trigger, "busy", Date.now() + 1000, true);
         } else report(trigger, "busy", Date.now(), false);
         return;
@@ -46,12 +46,14 @@ export function schedule(app: App, triggers: Triggers, run: (trigger: Trigger) =
       report(trigger, "start", clock.lastStart, limited);
       run(trigger);
     };
-    pending = setTimeout(fire, wait);
+    pending = window.setTimeout(fire, wait);
     report(trigger, "queued", now + wait, limited);
   };
 
+  // Always pair foreground callbacks with the vault workspace, even when a popout has focus.
+  let workspaceDoc: Document | undefined;
   const resume = () => {
-    if (document.visibilityState === "visible") queue("Foreground", 0);
+    if (workspaceDoc?.visibilityState === "visible") queue("Foreground", 0);
   };
 
   const eligible = (path: string) => {
@@ -67,8 +69,9 @@ export function schedule(app: App, triggers: Triggers, run: (trigger: Trigger) =
   app.workspace.onLayoutReady(() => {
     if (closed) return;
     if (triggers.resume) {
-      document.addEventListener("visibilitychange", resume);
-      if (Platform.isDesktop) window.addEventListener("focus", resume);
+      workspaceDoc = app.workspace.containerEl.ownerDocument;
+      workspaceDoc.addEventListener("visibilitychange", resume);
+      if (Platform.isDesktop) workspaceDoc.defaultView?.addEventListener("focus", resume);
     }
     if (triggers.delay > 0) {
       refs.push(app.vault.on("create", changed));
@@ -78,19 +81,19 @@ export function schedule(app: App, triggers: Triggers, run: (trigger: Trigger) =
         if (eligible(file.path) || eligible(oldPath)) queue("File change", triggers.delay * 1000);
       }));
     }
-    if (triggers.interval > 0) interval = setInterval(() => queue("Interval", 0), triggers.interval * 60_000);
+    if (triggers.interval > 0) interval = window.setInterval(() => queue("Interval", 0), triggers.interval * 60_000);
     if (triggers.startup) queue("Startup", 0);
   });
 
   return () => {
     if (closed) return;
     closed = true;
-    clearTimeout(pending);
-    clearInterval(interval);
+    window.clearTimeout(pending);
+    window.clearInterval(interval);
     for (const ref of refs) app.vault.offref(ref);
-    if (triggers.resume) {
-      document.removeEventListener("visibilitychange", resume);
-      if (Platform.isDesktop) window.removeEventListener("focus", resume);
+    if (workspaceDoc) {
+      workspaceDoc.removeEventListener("visibilitychange", resume);
+      if (Platform.isDesktop) workspaceDoc.defaultView?.removeEventListener("focus", resume);
     }
   };
 }

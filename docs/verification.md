@@ -68,3 +68,12 @@ Record each run under [device verification](https://github.com/s-titanium-74/obs
 - **Folder missing** — confirm the account, region and grant. A dedicated-folder app may show only that directory. Reselect the intended root. Never treat a failed listing as an empty folder.
 - **Download or transport error** — record the stage and numeric code. [pCloud documents restrictions on web downloads](https://docs.pcloud.com/methods/streaming/getfilelink.html). Content-server compatibility, redirects and WebView networking must be verified on real devices. Do not bypass host checks.
 - **Backup, storage or replacement failure** — stop concurrent editors, check free space, preserve the recovery directory and inspect history. Resolve permissions or capacity before retrying from a fresh preview. See [recovery limits](recovery.md).
+
+## Large vault checks before claiming support
+
+On both Windows and Android, use the same disposable data and connection for each build. Start small. Save a matching copy of the configuration and both file trees before testing a different build. Do not open new incremental checkpoints with the previous plugin.
+
+1. Verify a cold manual preview, repeat it without changes and then restart the application normally. Record each duration separately. Record debug cache hits for each side. Repeat three times. Keep raw debug text private.
+2. Increase to 1,000 files, then to 10,000 only if device storage, memory and data allowance permit. Note the WebView version, storage failures and any large repeat downloads. Stop on a crash, missing file or unexpected deletion. Mobile can require local reads even when the remote cache fits.
+3. In a separate copy, exercise uploads, downloads, deletions and a conflict. Cancel during a multi-file sync, restart, verify the plan and restore a separate backup. Confirm bytes against independent copies.
+4. Report sanitized medians, counts, interruptions and device limitations in [#48](https://github.com/s-titanium-74/obsidian-pcloud-clearsync/issues/48). Compare with the [synthetic baseline](scale.md) only to explain differences in workload.

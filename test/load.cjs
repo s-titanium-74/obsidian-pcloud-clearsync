@@ -1,5 +1,7 @@
 const {buildSync} = require("esbuild");
 const {join} = require("node:path");
+// Node timer mocks replace properties on globalThis.
+globalThis.window ??= globalThis;
 module.exports = function load(name, mocks = {}) {
   const {outputFiles} = buildSync({
     entryPoints: [join(__dirname, "../src", name + ".ts")],
