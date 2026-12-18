@@ -18,3 +18,16 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run check
+      - name: Package a versioned test build
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          PCLOUD_APP_KEY: ${{ vars.PCLOUD_APP_KEY }}
+        run: npm run package
+      - uses: actions/upload-artifact@v4
+        if: startsWith(github.ref, 'refs/tags/v')
+        with:
+          name: pcloud-clearsync-${{ github.ref_name }}-${{ github.sha }}
+          path: |
+            dist/*.zip
+            dist/*.sha256
+          if-no-files-found: error
