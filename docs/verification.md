@@ -86,3 +86,12 @@ Use a disposable vault. Repeat on Windows and Android with an adapter that refus
 2. Check a note with incoming links, an open tab and the file-change trigger enabled. Record unexpected tab closes, stale editor contents, link edits or repeated syncs. Keep independent copies and stop before applying any unexpected deletion.
 3. Repeat with a locked destination or revoked write permission where possible. Restore permission and relaunch. Check that the original or verified replacement survives and that recovery runs before automatic checks. Inspect history before retrying.
 4. Exercise restart with a simulated interrupted operation in a test build. Verify that a missing target and intact temporary original lead to local restoration before the first preview. Change the target while stopped and confirm sync is blocked with both versions preserved.
+
+## Shared package runtime checks
+
+Use the same ZIP and checksum for Windows and Android. Start with a disposable vault, Manual review and all triggers off. Record the candidate commit and the observed behavior in [#48](https://github.com/s-titanium-74/obsidian-pcloud-clearsync/issues/48).
+
+1. Enable the plugin and check for module load errors on each device. Run two previews of unchanged notes with debug logging enabled. Android should read local files again while reusing eligible remote hashes. Windows should reuse local hashes where native metadata has sufficient precision. Repeat after restarting the app.
+2. On Windows, verify a same-size edit with a restored timestamp is detected. Check that a symbolic link to a disposable file stops preview. Remove the test link before continuing. Do not point links at private data.
+3. Enable only the foreground trigger. On Windows check window focus and visibility changes. On Android switch apps and return, checking visibility-based detection. Verify one check per transition after coalescing. Repeat with alternate UI layouts where available. The runtime determines filesystem access and focus handling.
+4. Complete the [replacement checks](#rename-aside-device-checks) on both devices. A mobile layout on desktop exercises the desktop runtime. Real Android verification is still required.

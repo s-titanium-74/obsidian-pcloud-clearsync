@@ -225,7 +225,7 @@ test("local store stages writes, verifies expected contents, and excludes settin
     }, rename: () => {
         assert.fail("Replacement must use the Obsidian adapter");
     }};
-    const platform = {isDesktop:true};
+    const platform = {isDesktopApp:true};
     const {Local} = load("local", {obsidian:{Platform:platform,FileSystemAdapter},fs:{promises:native}});
     const app = {vault:{configDir:"settings",adapter}};
     const cache = new Map();
@@ -252,12 +252,12 @@ test("local store stages writes, verifies expected contents, and excludes settin
     assert.equal(reads, 2);
     assert.equal(cache.size, 0);
     coarseTime = false;
-    platform.isDesktop = false;
+    platform.isDesktopApp = false;
     reads = 0;
     await local.scan(signal);
     await local.scan(signal);
     assert.equal(reads, 2);
-    platform.isDesktop = true;
+    platform.isDesktopApp = true;
     await local.scan(signal);
     const oldStat = await fs.stat(abs("notes/a.md"));
     await fs.writeFile(abs("notes/a.md"), "other");
@@ -279,7 +279,7 @@ test("local store stages writes, verifies expected contents, and excludes settin
     assert.equal(new TextDecoder().decode(await local.read("notes/a.md",signal)),"second");
     assert.deepEqual(await adapter.list("notes"), {files:["notes/a.md"], folders:[]});
     // A locked original stays untouched on mobile too.
-    platform.isDesktop = false;
+    platform.isDesktopApp = false;
     await assert.rejects(local.write("notes/a.md",bytes("mobile"),second,signal), /Unable to commit/);
     assert.equal(new TextDecoder().decode(await local.read("notes/a.md",signal)),"second");
     assert.deepEqual(await adapter.list("notes"), {files:["notes/a.md"], folders:[]});
@@ -287,7 +287,7 @@ test("local store stages writes, verifies expected contents, and excludes settin
     await local.write("notes/a.md",bytes("mobile"),second,signal);
     assert.equal(new TextDecoder().decode(await local.read("notes/a.md",signal)),"mobile");
     assert.deepEqual(await adapter.list("notes"), {files:["notes/a.md"], folders:[]});
-    platform.isDesktop = true;
+    platform.isDesktopApp = true;
     await assert.rejects(local.write("SETTINGS/a.md",bytes("private"),undefined,signal), /Excluded/);
     await fs.symlink(abs("settings/config.json"),abs("link.md"));
     await assert.rejects(local.scan(signal), /Symbolic links/);
@@ -446,4 +446,41 @@ test("recovery runs before each plan and aborts apply before scanning or pruning
     assert.deepEqual(events, ["recover", "local", "remote", "blocked", "blocked"]);
     assert.equal(archive.prunes, undefined);
     assert.equal(local.files.size, 0);
+});
+
+test("local metadata uses the desktop runtime regardless of UI mode", async () => {
+    let reads = 0;
+    const adapter = {
+        getBasePath: () => "/vault",
+        list: async () => ({files: ["note.md"], folders: []}),
+        stat: async path => path ? {type: "file", size: 3, mtime: 1000} : {type: "folder"},
+        readBinary: async () => { reads++; return bytes("abc").buffer; },
+    };
+    const app = {vault: {adapter, configDir: ".obsidian"}};
+    const cache = new Map();
+    let link = false;
+    const fs = {promises: {lstat: async path => {
+        assert.equal(path, "/vault/note.md");
+        return {
+            isSymbolicLink: () => link, isFile: () => true, dev: 1n, ino: 2n, size: 3n,
+            mtimeNs: 1000000000n, ctimeNs: 1000000001n,
+        };
+    }}};
+    const desktop = load("local", {obsidian: {Platform: {isDesktop: false, isDesktopApp: true}}, fs});
+    const local = new desktop.Local(app, undefined, cache);
+    await local.scan(signal);
+    await local.scan(signal);
+    assert.equal(reads, 1);
+    assert.equal(local.cacheHits, 1);
+    link = true;
+    await assert.rejects(local.scan(signal), /Symbolic links/);
+
+    // No fs mock: even a lazy require would fail when running in mobile desktop UI.
+    const mobile = load("local", {obsidian: {Platform: {isDesktop: true, isDesktopApp: false}}});
+    const mobileLocal = new mobile.Local(app, undefined, cache);
+    await mobileLocal.scan(signal);
+    await mobileLocal.scan(signal);
+    assert.equal(reads, 3);
+    assert.equal(mobileLocal.cacheHits, 0);
+    assert.equal(cache.size, 0);
 });

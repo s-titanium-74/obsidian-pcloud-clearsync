@@ -19,7 +19,7 @@ const {outputFiles} = buildSync({
 class FileSystemAdapter {}
 const bundled = {exports: {}};
 new Function("module", "exports", "require", outputFiles[0].text)(bundled, bundled.exports, id => {
-  if (id === "obsidian") return {FileSystemAdapter, Platform: {isDesktop: true}};
+  if (id === "obsidian") return {FileSystemAdapter, Platform: {isDesktop: true, isDesktopApp: true}};
   if (id === "fs") return {promises: fs};
   throw new Error("Unexpected import " + id);
 });

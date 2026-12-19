@@ -12,7 +12,8 @@ await build({
   platform: "browser",
   target: "es2021",
   define: { PCLOUD_APP_KEY: JSON.stringify(key) },
-  external: ["obsidian"],
+  // The desktop runtime supplies fs only after the platform check.
+  external: ["obsidian", "fs"],
 });
 await copyFile("manifest.json", "dist/manifest.json");
 await copyFile("styles.css", "dist/styles.css");

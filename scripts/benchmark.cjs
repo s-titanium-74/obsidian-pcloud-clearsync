@@ -39,7 +39,7 @@ function load(src) {
   });
   const fixture = { exports: {} };
   new Function("module", "exports", "require", outputFiles[0].text)(fixture, fixture.exports, id => {
-    if (id === "obsidian") return { FileSystemAdapter, Platform: { isDesktop: true } };
+    if (id === "obsidian") return { FileSystemAdapter, Platform: { isDesktop: true, isDesktopApp: true } };
     if (id === "fs") return { promises: fs };
     throw new Error("Unexpected module: " + id);
   });

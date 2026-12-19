@@ -6,7 +6,7 @@ module.exports = function load(name, mocks = {}) {
   const {outputFiles} = buildSync({
     entryPoints: [join(__dirname, "../src", name + ".ts")],
     bundle: true, platform: "browser", format: "cjs", write: false,
-    external: ["obsidian", ...Object.keys(mocks)],
+    external: ["obsidian", "fs", ...Object.keys(mocks)],
   });
   const mod = {exports:{}};
   new Function("module", "exports", "require", outputFiles[0].text)(

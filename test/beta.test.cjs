@@ -9,7 +9,7 @@ test("unsupported iOS stops before loading vault data or registering commands", 
   const notices = [];
   const module = { exports: {} };
   const mock = {
-    Platform: { isIosApp: true, isDesktop: false },
+    Platform: { isIosApp: true, isDesktopApp: false },
     Plugin: class {}, Modal: class {}, PluginSettingTab: class {},
     Notice: class { constructor(text) { notices.push(text); } hide() {} },
   };

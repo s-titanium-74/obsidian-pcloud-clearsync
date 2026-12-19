@@ -71,7 +71,7 @@ export function schedule(app: App, triggers: Triggers, run: (trigger: Trigger) =
     if (triggers.resume) {
       workspaceDoc = app.workspace.containerEl.ownerDocument;
       workspaceDoc.addEventListener("visibilitychange", resume);
-      if (Platform.isDesktop) workspaceDoc.defaultView?.addEventListener("focus", resume);
+      if (Platform.isDesktopApp) workspaceDoc.defaultView?.addEventListener("focus", resume);
     }
     if (triggers.delay > 0) {
       refs.push(app.vault.on("create", changed));
@@ -93,7 +93,7 @@ export function schedule(app: App, triggers: Triggers, run: (trigger: Trigger) =
     for (const ref of refs) app.vault.offref(ref);
     if (workspaceDoc) {
       workspaceDoc.removeEventListener("visibilitychange", resume);
-      if (Platform.isDesktop) workspaceDoc.defaultView?.removeEventListener("focus", resume);
+      if (Platform.isDesktopApp) workspaceDoc.defaultView?.removeEventListener("focus", resume);
     }
   };
 }
