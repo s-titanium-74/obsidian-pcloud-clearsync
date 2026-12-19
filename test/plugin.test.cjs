@@ -40,7 +40,8 @@ function fixture(isDesktop = true) {
     removeEventListener(type) { delete this[type]; },
   });
   class Plugin {
-    app = { secretStorage: {
+    app = { vault: {configDir: ".obsidian", adapter: {stat: async () => null, exists: async () => false, list: async () => ({files: [], folders: []})}},
+      secretStorage: {
       getSecret: () => secret, setSecret: (_, value) => { secret = value; },
     }, workspace: {onLayoutReady() {}}, loadLocalStorage() { return null; }, saveLocalStorage() {} };
     addStatusBarItem() { return element(); }
@@ -223,7 +224,7 @@ test("mobile ribbon exposes observed pending state and a status command without 
   const callbacks = new Map();
   plugin.app.workspace.onLayoutReady = fn => fn();
   plugin.app.vault = {
-    configDir: ".obsidian",
+    configDir: ".obsidian", adapter: {stat: async () => null, exists: async () => false, list: async () => ({files: [], folders: []})},
     on: (event, fn) => { callbacks.set(event, fn); return event; },
     offref: event => callbacks.delete(event),
   };
@@ -267,8 +268,8 @@ test("scan caches are reused only within the active account, region and folder",
   await plugin.onload();
   Object.assign(context, {TextEncoder, crypto});
   plugin.app.vault = {configDir: ".obsidian", adapter: {
-    exists: async () => true, list: async () => ({files: [], folders: []}),
-    stat: async () => ({type: "folder"}),
+    exists: async path => !path.endsWith("pcloud-clearsync-replacement.json"), list: async () => ({files: [], folders: []}),
+    stat: async path => path.endsWith("pcloud-clearsync-replacement.json") ? null : {type: "folder"},
   }};
   const storage = new Map();
   const slot = "pcloud-clearsync-scans";
@@ -320,9 +321,9 @@ test("scheduled alerts and desktop status open fresh manual reviews even in auto
   const name = "confidential-file.md";
   let changed = true, fail = false, listings = 0, writes = 0;
   plugin.app.vault = {configDir: ".obsidian", adapter: {
-    exists: async () => true,
+    exists: async path => !path.endsWith("pcloud-clearsync-replacement.json"),
     list: async dir => ({files: dir || !changed ? [] : [name], folders: []}),
-    stat: async path => path === name ? {type: "file", size: 1, mtime: 1} : {type: "folder"},
+    stat: async path => path.endsWith("pcloud-clearsync-replacement.json") ? null : path === name ? {type: "file", size: 1, mtime: 1} : {type: "folder"},
     readBinary: async () => new Uint8Array([65]).buffer,
     write: async () => { writes++; },
   }};
@@ -371,4 +372,24 @@ test("scheduled alerts and desktop status open fresh manual reviews even in auto
   assert.ok(failure.hidden);
   await plugin.update({debug:false});
   assert.equal(plugin.debugText(), "");
+});
+
+test("startup recovery precedes layout and blocks automatic triggers even without pCloud", async t => {
+  const {plugin, notices} = fixture(false);
+  t.after(() => plugin.onunload());
+  const events = [];
+  plugin.saved = {startup: true};
+  plugin.app.workspace.onLayoutReady = () => events.push("layout");
+  const blocked = async () => { events.push("storage"); throw Error("private path"); };
+  plugin.app.vault.adapter = {stat: blocked, exists: blocked, list: blocked};
+  await plugin.onload();
+  assert.equal(events[0], "storage");
+  assert.equal(plugin.stopTriggers, undefined);
+  assert.match(plugin.syncState(), /recovery blocked/i);
+  assert.match(notices[0].message, /recovery blocked/i);
+  assert.doesNotMatch(notices[0].message, /private path/);
+  plugin.app.vault.adapter = {stat: async () => null, exists: async () => false, list: async () => ({files: [], folders: []})};
+  await plugin.sync();
+  assert.equal(plugin.syncState(), "Disconnected");
+  assert.equal(typeof plugin.stopTriggers, "function");
 });

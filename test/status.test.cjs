@@ -133,6 +133,7 @@ test("verified local writes do not dirty their own root but dirty other roots", 
   const generation = status.begin(A);
   status.writing("notes/download.md");
   f.emit("create", "notes");
+  f.emit("rename", "notes/.clearsync-old-private", "notes/download.md");
   f.emit("rename", "notes/download.md", "notes/.clearsync-stage-private");
   status.written("notes/download.md", true);
   status.finish(A, generation, "clean");
