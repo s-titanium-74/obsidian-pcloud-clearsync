@@ -82,6 +82,7 @@ export default class ClearSyncPlugin extends Plugin {
   private notice?: Notice;
   private lifetime = new AbortController();
   private operation?: AbortController;
+  private recoveryBlocked = false;
   busy = "";
   private scans?: ScanMaps;
   private ignoreStoredScans = false;
@@ -120,6 +121,16 @@ export default class ClearSyncPlugin extends Plugin {
       return;
     }
     this.prefs = preferences(await this.loadData() as Partial<Preferences> | null);
+    if (life.signal.aborted) return;
+    // Recovery belongs to the vault, even when no pCloud account is connected.
+    // Finish it before installing listeners or scheduling automatic checks.
+    try {
+      await new Local(this.app).recover(life.signal);
+      this.recoveryBlocked = false;
+    } catch (error) {
+      this.recoveryBlocked = true;
+      this.notify("Local replacement recovery blocked. " + safeMessage(error));
+    }
     if (life.signal.aborted) return;
     this.auth = new Auth(this.app);
     this.tab = new ClearSyncSettingTab(this.app, this);
@@ -168,6 +179,7 @@ export default class ClearSyncPlugin extends Plugin {
   private configureTriggers(onLoad = true) {
     this.stopTriggers?.();
     this.debug.stopCountdown();
+    if (this.recoveryBlocked) return;
     this.stopTriggers = schedule(this.app, { ...this.prefs, startup: onLoad && this.prefs.startup }, trigger => {
       if (this.lifetime.signal.aborted || this.operation) return;
       try {
@@ -212,6 +224,7 @@ export default class ClearSyncPlugin extends Plugin {
   }
 
   syncState(): string {
+    if (this.recoveryBlocked) return "Local recovery blocked · retry sync";
     if (this.busy === "Sync" || this.busy === "Scheduled sync") return "Sync in progress";
     try {
       const session = this.auth.session();
@@ -239,6 +252,7 @@ export default class ClearSyncPlugin extends Plugin {
         const scope = this.activeScope();
         if (scope) icon = this.tracker.icon(scope);
       } catch { icon = "alert-circle"; }
+      if (this.recoveryBlocked) icon = "cloud-alert";
       setIcon(this.indicator, getIcon(icon) ? icon : "cloud");
     }
   }
@@ -346,6 +360,12 @@ export default class ClearSyncPlugin extends Plugin {
     const reviewOnly = source === "review";
     const scheduled = !history && !reviewOnly && source !== "sync";
     return this.run(history ? "History and recovery" : scheduled ? "Scheduled sync" : "Sync", async signal => {
+      if (!history && this.recoveryBlocked) {
+        await new Local(this.app).recover(signal);
+        if (signal.aborted || this.lifetime.signal.aborted) return;
+        this.recoveryBlocked = false;
+        this.configureTriggers(false);
+      }
       const session = this.session();
       const root = this.root(session);
       if (!root) throw new SafeError("Choose a pCloud folder in ClearSync settings first.");

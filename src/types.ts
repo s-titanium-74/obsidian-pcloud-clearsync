@@ -9,6 +9,7 @@ export type Action = "upload"|"download"|"delete-local"|"delete-remote"|"skip";
 export interface Step { path: string; local?: Version; remote?: Version; action: Action; reason: string; conflict: boolean }
 export interface Plan { baselineSize?: number; limits?: Limits; scope: string; steps: Step[]; large: boolean }
 export interface Store {
+ recover?(signal: AbortSignal): Promise<void>;
  scan(signal: AbortSignal): Promise<Snapshot>;
  read(path: string, signal: AbortSignal): Promise<Uint8Array | null>;
  // recheck expected (undefined = absent) immediately before commit, stage + verify

@@ -208,6 +208,7 @@ test("local store stages writes, verifies expected contents, and excludes settin
         },
         writeBinary: (value,data) => fs.writeFile(abs(value),new Uint8Array(data)),
         rename: async (from,to) => {
+            if (locked && from === "notes/a.md") throw new Error("Private path: " + from);
             if (await adapter.exists(to)) throw new Error("Destination exists");
             return fs.rename(abs(from),abs(to));
         },
@@ -215,15 +216,14 @@ test("local store stages writes, verifies expected contents, and excludes settin
     };
     class FileSystemAdapter {}
     Object.setPrototypeOf(adapter, FileSystemAdapter.prototype);
-    let refuseNativeRename = false;
+    let locked = false;
     let coarseTime = false;
     const native = { ...fs, lstat: async (name, options) => {
         const stat = await fs.lstat(name, options);
         if (coarseTime) stat.ctimeNs = (stat.ctimeNs / 1000000n) * 1000000n;
         return stat;
-    }, rename: (from,to) => {
-        if (refuseNativeRename) throw new Error("Raw private path: " + to);
-        return fs.rename(from,to);
+    }, rename: () => {
+        assert.fail("Replacement must use the Obsidian adapter");
     }};
     const platform = {isDesktop:true};
     const {Local} = load("local", {obsidian:{Platform:platform,FileSystemAdapter},fs:{promises:native}});
@@ -272,17 +272,20 @@ test("local store stages writes, verifies expected contents, and excludes settin
     assert.equal(new TextDecoder().decode(await local.read("notes/a.md",signal)),"second");
     await assert.rejects(local.write("notes/a.md",bytes("stale"),first,signal), /changed/);
     const second = (await local.scan(signal)).get("notes/a.md");
-    refuseNativeRename = true;
+    locked = true;
     await assert.rejects(local.write("notes/a.md",bytes("locked"),second,signal), {
         message: "Unable to commit the local download. Close any apps using the file, check vault write access, and try a fresh sync preview."
     });
     assert.equal(new TextDecoder().decode(await local.read("notes/a.md",signal)),"second");
     assert.deepEqual(await adapter.list("notes"), {files:["notes/a.md"], folders:[]});
-    // On mobile the adapter is authoritative. A replacement refusal leaves the old file intact.
-    refuseNativeRename = false;
+    // A locked original stays untouched on mobile too.
     platform.isDesktop = false;
     await assert.rejects(local.write("notes/a.md",bytes("mobile"),second,signal), /Unable to commit/);
     assert.equal(new TextDecoder().decode(await local.read("notes/a.md",signal)),"second");
+    assert.deepEqual(await adapter.list("notes"), {files:["notes/a.md"], folders:[]});
+    locked = false;
+    await local.write("notes/a.md",bytes("mobile"),second,signal);
+    assert.equal(new TextDecoder().decode(await local.read("notes/a.md",signal)),"mobile");
     assert.deepEqual(await adapter.list("notes"), {files:["notes/a.md"], folders:[]});
     platform.isDesktop = true;
     await assert.rejects(local.write("SETTINGS/a.md",bytes("private"),undefined,signal), /Excluded/);
@@ -424,4 +427,23 @@ test("cancellation of a selected sync leaves deferred and unapplied paths untouc
     },new Map([["a.md","defer"]])),/cancelled/);
     assert.equal(remote.files.size,0);
     assert.equal(archive.baseline.size,0);
+});
+
+test("recovery runs before each plan and aborts apply before scanning or pruning on failure", async () => {
+    const {local, remote, engine, archive} = setup();
+    const events = [];
+    local.recover = async life => { assert.equal(life, signal); events.push("recover"); };
+    for (const [name, store] of [["local", local], ["remote", remote]]) {
+        const scan = store.scan.bind(store);
+        store.scan = () => { events.push(name); return scan(); };
+    }
+    await remote.set("file.md", "new");
+    const plan = await engine.preview(false, signal);
+    assert.deepEqual(events, ["recover", "local", "remote"]);
+    local.recover = async () => { events.push("blocked"); throw new Error("recovery blocked"); };
+    await assert.rejects(apply(engine, plan), /recovery blocked/);
+    await assert.rejects(engine.preview(false, signal), /recovery blocked/);
+    assert.deepEqual(events, ["recover", "local", "remote", "blocked", "blocked"]);
+    assert.equal(archive.prunes, undefined);
+    assert.equal(local.files.size, 0);
 });

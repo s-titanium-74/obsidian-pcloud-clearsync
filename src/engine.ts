@@ -109,6 +109,10 @@ export class Engine {
 
     private async createPlan(preferLocal: boolean, signal: AbortSignal): Promise<Preview> {
         checkSignal(signal);
+        // A missing local target can mean an interrupted replacement. Resolve
+        // that gap before either preview or pre-apply validation sees a deletion.
+        await this.local.recover?.(signal);
+        checkSignal(signal);
         const baseline = await this.archive.snapshot();
         const local = await this.local.scan(signal);
         const remote = await this.remote.scan(signal);

@@ -1,4 +1,5 @@
-import { FileSystemAdapter, Platform, type App, type DataAdapter } from "obsidian";
+import { decodeRecord, encodeRecord, siblings, type Replacement } from "./replacement";
+import { Platform, type App, type DataAdapter } from "obsidian";
 import type { Snapshot, Store, Version, CacheEntry, ScanCache } from "./types";
 import { checkSignal, excluded, registerPath, same, validatePath, version } from "./paths";
 import type { SyncStatus } from "./status";
@@ -20,9 +21,10 @@ type Metadata = { size: number; mtime: number; key?: string };
 declare const require: (name: string) => {
     promises: {
         lstat(path: string, options?: { bigint: true }): Promise<NativeStat>;
-        rename(source: string, target: string): Promise<void>;
     };
 };
+
+const lock = Symbol.for("pcloud-clearsync.local-write");
 
 export class Local implements Store {
     cacheHits = 0;
@@ -117,6 +119,11 @@ export class Local implements Store {
                     throw new SafeError("Unexpected local folder listing.");
                 }
                 validatePath(path);
+                // An orphan could be the only surviving original. Never let a
+                // missing journal turn an interrupted rename into a deletion.
+                if (/(?:^|\/)\.clearsync-old-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(path)) {
+                    throw new SafeError("Unresolved local replacement file found. Preserve all versions and check recovery instructions.");
+                }
             }
             const files = listed.files.filter(path => !this.excludes(path));
             const folders = listed.folders.filter(path => !this.excludes(path));
@@ -210,20 +217,121 @@ export class Local implements Store {
         }
     }
 
-    private async commitStage(stage: string, path: string, replacing: boolean): Promise<void> {
+    private get journal(): string {
+        return this.app.vault.configDir + "/pcloud-clearsync-replacement.json";
+    }
+
+    private async locked(operation: () => Promise<void>): Promise<void> {
+        // The same adapter survives a plugin reload. A new instance must never
+        // recover the gap between two renames belonging to the previous one.
+        const adapter = this.adapter as DataAdapter & { [lock]?: boolean };
+        if (adapter[lock]) throw new SafeError("A local file operation is in progress. Retry shortly.");
+        Object.defineProperty(adapter, lock, { value: true, configurable: true });
         try {
-            // Obsidian's desktop adapter refuses to rename onto an existing file.
-            // Node can replace it in a single filesystem operation.
-            if (replacing && Platform.isDesktop && this.adapter instanceof FileSystemAdapter) {
-                const base = this.adapter.getBasePath();
-                const nodeRequire = require;
-                await nodeRequire("fs").promises.rename(base + "/" + stage, base + "/" + path);
-            } else {
-                await this.adapter.rename(stage, path);
-            }
+            await operation();
+        } finally {
+            delete adapter[lock];
+        }
+    }
+
+    private async inspect(path: string): Promise<Version | undefined> {
+        await this.verifyPath(path);
+        const stat = await this.adapter.stat(path);
+        if (!stat) return;
+        if (stat.type !== "file") throw new SafeError("Unexpected folder during local replacement.");
+        await this.rejectLink(path);
+        return version(new Uint8Array(await this.adapter.readBinary(path)), null);
+    }
+
+    private async expect(path: string, expected: Version | undefined): Promise<void> {
+        if (!same(await this.inspect(path), expected)) {
+            throw new SafeError("A local replacement file changed. Preserve all versions and check recovery instructions.");
+        }
+    }
+
+    private async rename(source: string, target: string): Promise<void> {
+        try {
+            await this.adapter.rename(source, target);
         } catch {
             throw new SafeError("Unable to commit the local download. Close any apps using the file, check vault write access, and try a fresh sync preview.");
         }
+    }
+
+    private async readRecord(): Promise<{ record: Replacement; digest: Version } | undefined> {
+        validatePath(this.journal);
+        // Check even hidden ancestors on desktop. Some adapters omit them
+        // from normal folder listings. No tree walk for a missing journal.
+        const parts = this.app.vault.configDir.split("/");
+        for (let i = 1; i <= parts.length; i++) await this.rejectLink(parts.slice(0, i).join("/"));
+        if (!await this.adapter.stat(this.journal)) return;
+        await this.verifyPath(this.journal);
+        await this.rejectLink(this.journal);
+        const data = new Uint8Array(await this.adapter.readBinary(this.journal));
+        const record = await decodeRecord(data);
+        this.eligible(record.path);
+        return { record, digest: await version(data, null) };
+    }
+
+    private async publish(record: Replacement): Promise<Version> {
+        const pending = this.journal + ".pending-" + record.id;
+        const data = await encodeRecord(record);
+        const digest = await version(data, null);
+        await this.expect(pending, undefined);
+        await this.adapter.writeBinary(pending, data.slice().buffer);
+        await this.expect(pending, digest);
+        await this.expect(this.journal, undefined);
+        await this.rename(pending, this.journal);
+        await this.expect(this.journal, digest);
+        return digest;
+    }
+
+    // A single immutable record covers every crash point. An observed third
+    // version or an impossible combination always leaves the record in place.
+    private async reconcile(record: Replacement, digest: Version): Promise<void> {
+        const { path, id, before, after } = record;
+        const { stage, aside } = siblings(path, id);
+        const old = await this.inspect(aside);
+        const staged = await this.inspect(stage);
+        const target = await this.inspect(path);
+        const rollback = !old && same(target, before);
+        const installed = !staged && same(target, after);
+        const gap = !target && !!old;
+        if ((old && !same(old, before)) || (staged && !same(staged, after))
+            || !(rollback || installed || gap)) {
+            throw new SafeError("Local replacement needs manual recovery. Preserve all versions before retrying sync.");
+        }
+        await this.expect(this.journal, digest);
+        if (gap) {
+            await this.expect(aside, before);
+            await this.expect(path, undefined);
+            await this.rename(aside, path);
+        }
+        const final = installed ? after : before;
+        if (staged || (old && installed)) {
+            const leftover = staged ? stage : aside;
+            await this.expect(leftover, staged ? after : before);
+            await this.expect(path, final);
+            await this.adapter.remove(leftover);
+        }
+        await this.expect(path, final);
+        await this.expect(this.journal, digest);
+        await this.adapter.remove(this.journal);
+    }
+
+    async recover(signal: AbortSignal): Promise<void> {
+        checkSignal(signal);
+        await this.locked(async () => {
+            try {
+                const saved = await this.readRecord();
+                if (!saved) return;
+                checkSignal(signal);
+                await this.track(saved.record.path, () => this.reconcile(saved.record, saved.digest));
+            } catch (error) {
+                if (error instanceof SafeError) throw error;
+                throw new SafeError("Cannot recover an interrupted local replacement. Preserve all versions and check recovery instructions.");
+            }
+        });
+        checkSignal(signal);
     }
 
     private async track(path: string, mutation: () => Promise<void>): Promise<void> {
@@ -239,27 +347,59 @@ export class Local implements Store {
 
     async write(path: string, data: Uint8Array, expected: Version | undefined, signal: AbortSignal): Promise<void> {
         this.eligible(path);
-        await this.verify(path, expected, signal);
-        await this.track(path, () => this.stageAndReplace(path, data, expected, signal));
+        await this.locked(async () => {
+            try {
+                if (await this.readRecord()) throw new SafeError("Recover the interrupted replacement before writing files.");
+                await this.verify(path, expected, signal);
+                await this.track(path, () => this.stageAndReplace(path, data, expected, signal));
+            } catch (error) {
+                if (error instanceof SafeError) throw error;
+                throw new SafeError("Local replacement failed. Check storage and recovery before retrying.");
+            }
+        });
     }
 
     private async stageAndReplace(path: string, data: Uint8Array, expected: Version | undefined, signal: AbortSignal) {
         await this.verifyPath(path, true);
-        const parent = path.substring(0, path.lastIndexOf("/") + 1);
-        const stage = parent + ".clearsync-stage-" + crypto.randomUUID();
+        const id = crypto.randomUUID();
+        const { stage, aside } = siblings(path, id);
+        const after = await version(data, null);
+        await this.expect(stage, undefined);
+        await this.adapter.writeBinary(stage, data.slice().buffer);
+        let published = false;
         try {
-            await this.adapter.writeBinary(stage, data.slice().buffer);
-            const staged = new Uint8Array(await this.adapter.readBinary(stage));
-            const wanted = await version(data, null);
-            if (!same(await version(staged, null), wanted)) throw new SafeError("Local staged download could not be verified.");
-            await this.verifyPath(stage);
-            await this.rejectLink(stage);
+            await this.expect(stage, after);
             await this.verify(path, expected, signal);
             checkSignal(signal);
-            await this.commitStage(stage, path, expected !== undefined);
-            await this.verify(path, wanted, signal);
+            if (!expected) {
+                await this.rename(stage, path);
+                await this.verify(path, after, signal);
+                return;
+            }
+            await this.expect(aside, undefined);
+            const record: Replacement = { format: 1, id, path, before: expected, after };
+            const digest = await this.publish(record);
+            published = true;
+            try {
+                await this.expect(aside, undefined);
+                await this.expect(stage, after);
+                await this.verify(path, expected, signal);
+                checkSignal(signal);
+                await this.rename(path, aside);
+                await this.expect(this.journal, digest);
+                await this.expect(aside, expected);
+                await this.expect(stage, after);
+                await this.expect(path, undefined);
+                checkSignal(signal);
+                await this.rename(stage, path);
+            } finally {
+                // Once the original may have moved, finish or roll back even if
+                // cancellation or plugin unload has aborted the operation.
+                await this.reconcile(record, digest);
+            }
+            await this.verify(path, after, signal);
         } finally {
-            if (await this.adapter.exists(stage)) await this.adapter.remove(stage);
+            if (!published && same(await this.inspect(stage), after)) await this.adapter.remove(stage);
         }
     }
 

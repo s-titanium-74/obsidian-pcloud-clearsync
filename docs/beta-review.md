@@ -23,7 +23,7 @@ Checked against the [submission requirements](https://docs.obsidian.md/community
 | --- | --- |
 | Repository and disclosures | Public source, README, MIT license and manifest present. The README describes the account requirement, network use, destinations, local storage and test scope. |
 | Metadata and commands | Short action-oriented description ending in a period, no funding link, command IDs omit the plugin ID. Confirm minimum version 1.11.5 against the candidate. |
-| Platform compatibility | **Submission blocked.** Desktop code uses Node filesystem calls for link checks, high-resolution metadata and replacement. The manifest permits Android. Resolve [#52](https://github.com/s-titanium-74/obsidian-pcloud-clearsync/issues/52) before submission. A desktop runtime check alone does not meet the published manifest rule. |
+| Platform compatibility | **Submission blocked.** Desktop code uses Node filesystem calls for link checks and high-resolution metadata. The manifest permits Android. Resolve [#52](https://github.com/s-titanium-74/obsidian-pcloud-clearsync/issues/52) before submission. A desktop runtime check alone does not meet the published manifest rule. |
 | Release | Verify a matching numeric tag, public release and separate script, manifest and stylesheet assets after beta testing. Submit through the Community directory with the repository owner's linked GitHub account. |
 
 ## Keeping Android support during directory review
@@ -36,13 +36,13 @@ We compared the pinned [Obsidian 1.11.4 declarations](https://www.npmjs.com/pack
 | --- | --- |
 | Native file identity and change time for cached hashes | Hash local bytes again on each scan, as on mobile. Retain remote caching. Adapter `Stat.ctime` is creation time. Size and modification time alone can miss edits. |
 | Reject symbolic links before traversal or mutation | The public stat fields do not identify links. The newer `TExternalFile.getRealPath()` applies to external files and cannot verify ordinary vault ancestors. |
-| Replace an existing file with verified staged bytes | `Vault.process` can update plaintext with a synchronous check. Neither `modifyBinary` nor adapter rename documents equivalent atomic replacement for arbitrary bytes. The Windows adapter previously refused overwrite by rename. Deleting the target first would create a data-loss window. |
+| Replace an existing file with verified staged bytes | `Vault.process` can update plaintext with a synchronous check. Neither `modifyBinary` nor adapter rename documents equivalent atomic replacement for arbitrary bytes. The Windows adapter previously refused overwrite by rename. [#56](https://github.com/s-titanium-74/obsidian-pcloud-clearsync/issues/56) uses two adapter renames and a recovery record on both platforms. Test the gap between renames on devices. Deleting the target first would create a data-loss window. |
 
-Keep the tested desktop protections while requesting guidance. If a single guarded build is ineligible, evaluate a desktop-only directory package and a separate Android build on GitHub. The latter would need a build-time exclusion of Node code, an explicit platform guard, documented updates and migration, and real Android replacement and recovery tests. Splitting distribution requires a separate decision. A shared build using only public APIs would first need a safe answer for both link handling and binary replacement.
+Keep the tested desktop protections while requesting guidance. If a single guarded build is ineligible, evaluate a desktop-only directory package and a separate Android build on GitHub. The latter would need a build-time exclusion of Node code, an explicit platform guard, documented updates and migration, and real Android replacement and recovery tests. Splitting distribution requires a separate decision. A shared build using only public APIs would first need a safe answer for both link handling and recovery after interrupted binary replacement.
 
 ### Draft question for Obsidian maintainers
 
-> ClearSync for pCloud supports Windows and Android. On desktop only, it uses Node filesystem calls to reject symbolic links, validate cache identity and replace a verified staged binary file. Android uses the Obsidian adapter. Does the directory permit a shared mobile-enabled manifest for these guarded calls? If a desktop-only manifest is required, which supported APIs can verify vault path components and safely replace an existing binary file across platforms?
+> ClearSync for pCloud supports Windows and Android. On desktop only, it uses Node filesystem calls to reject symbolic links and validate local cache identity. Both platforms use the Obsidian adapter for recoverable file replacement. Does the directory permit a shared mobile-enabled manifest for these guarded calls? If a desktop-only manifest is required, which supported APIs can identify symbolic links in vault paths and detect same-size edits with restored timestamps?
 
 ## Tooling
 

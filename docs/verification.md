@@ -77,3 +77,12 @@ On both Windows and Android, use the same disposable data and connection for eac
 2. Increase to 1,000 files, then to 10,000 only if device storage, memory and data allowance permit. Note the WebView version, storage failures and any large repeat downloads. Stop on a crash, missing file or unexpected deletion. Mobile can require local reads even when the remote cache fits.
 3. In a separate copy, exercise uploads, downloads, deletions and a conflict. Cancel during a multi-file sync, restart, verify the plan and restore a separate backup. Confirm bytes against independent copies.
 4. Report sanitized medians, counts, interruptions and device limitations in [#48](https://github.com/s-titanium-74/obsidian-pcloud-clearsync/issues/48). Compare with the [synthetic baseline](scale.md) only to explain differences in workload.
+
+## Rename-aside device checks
+
+Use a disposable vault. Repeat on Windows and Android with an adapter that refuses to overwrite an existing name. Earlier Windows results used a different replacement implementation.
+
+1. Replace an existing nested note and a binary attachment from pCloud. Check the final hashes, the original bytes in history and the absence of temporary originals and the replacement record. Verify a second preview is clean.
+2. Check a note with incoming links, an open tab and the file-change trigger enabled. Record unexpected tab closes, stale editor contents, link edits or repeated syncs. Keep independent copies and stop before applying any unexpected deletion.
+3. Repeat with a locked destination or revoked write permission where possible. Restore permission and relaunch. Check that the original or verified replacement survives and that recovery runs before automatic checks. Inspect history before retrying.
+4. Exercise restart with a simulated interrupted operation in a test build. Verify that a missing target and intact temporary original lead to local restoration before the first preview. Change the target while stopped and confirm sync is blocked with both versions preserved.
