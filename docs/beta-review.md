@@ -23,12 +23,14 @@ Checked against the [submission requirements](https://docs.obsidian.md/community
 | --- | --- |
 | Repository and disclosures | Public source, README, MIT license and manifest present. The README describes the account requirement, network use, destinations, local storage and test scope. |
 | Metadata and commands | Short action-oriented description ending in a period, no funding link, command IDs omit the plugin ID. Confirm minimum version 1.11.5 against the candidate. |
-| Platform compatibility | **Submission blocked.** Desktop code uses Node filesystem calls for link checks and high-resolution metadata. The manifest permits Android. Resolve [#52](https://github.com/s-titanium-74/obsidian-pcloud-clearsync/issues/52) before submission. A desktop runtime check alone does not meet the published manifest rule. |
+| Platform compatibility | One shared Windows and Android package with desktop-only filesystem checks. Verify devices in [#48](https://github.com/s-titanium-74/obsidian-pcloud-clearsync/issues/48). Confirm directory eligibility before submission under [#27](https://github.com/s-titanium-74/obsidian-pcloud-clearsync/issues/27). |
 | Release | Verify a matching numeric tag, public release and separate script, manifest and stylesheet assets after beta testing. Submit through the Community directory with the repository owner's linked GitHub account. |
 
 ## Keeping Android support during directory review
 
-The [submission requirements](https://docs.obsidian.md/community-directory/submission-requirements-for-plugins) specify a desktop-only manifest for plugins using Node APIs. ClearSync calls Node only on desktop, but that guard does not address the manifest requirement. The test package remains available for Windows and Android. No directory submission has been made.
+The [submission requirements](https://docs.obsidian.md/community-directory/submission-requirements-for-plugins) specify a desktop-only manifest for plugins using Node APIs. The [Obsidian October mobile checklist](https://docs.obsidian.md/oo/plugin) and [official ESLint rule](https://github.com/obsidianmd/eslint-plugin/blob/master/docs/rules/no-nodejs-modules.md) describe conditional runtime loading in mobile-compatible plugins. These sources leave the outcome of a new submission uncertain.
+
+Under [#52](https://github.com/s-titanium-74/obsidian-pcloud-clearsync/issues/52), ClearSync keeps `isDesktopOnly: false`. Only the Electron app with a filesystem adapter exposing a base path loads `fs` inside the native stat method. `Platform.isDesktopApp` controls that call and window focus handling. `Platform.isDesktop` selects status bar or ribbon presentation. Android hashes local files on every scan and retains remote cache reuse. iOS exits before registration. See the [runtime checks](verification.md#shared-package-runtime-checks).
 
 We compared the pinned [Obsidian 1.11.4 declarations](https://www.npmjs.com/package/obsidian/v/1.11.4) with [1.16.0](https://www.npmjs.com/package/obsidian/v/1.16.0) and the behavior in [the Windows test](verification.md#windows-preview-run).
 
@@ -38,7 +40,7 @@ We compared the pinned [Obsidian 1.11.4 declarations](https://www.npmjs.com/pack
 | Reject symbolic links before traversal or mutation | The public stat fields do not identify links. The newer `TExternalFile.getRealPath()` applies to external files and cannot verify ordinary vault ancestors. |
 | Replace an existing file with verified staged bytes | `Vault.process` can update plaintext with a synchronous check. Neither `modifyBinary` nor adapter rename documents equivalent atomic replacement for arbitrary bytes. The Windows adapter previously refused overwrite by rename. [#56](https://github.com/s-titanium-74/obsidian-pcloud-clearsync/issues/56) uses two adapter renames and a recovery record on both platforms. Test the gap between renames on devices. Deleting the target first would create a data-loss window. |
 
-Keep the tested desktop protections while requesting guidance. If a single guarded build is ineligible, evaluate a desktop-only directory package and a separate Android build on GitHub. The latter would need a build-time exclusion of Node code, an explicit platform guard, documented updates and migration, and real Android replacement and recovery tests. Splitting distribution requires a separate decision. A shared build using only public APIs would first need a safe answer for both link handling and recovery after interrupted binary replacement.
+Prefer the shared package and confirm the runtime guard with reviewers before directory submission. If a single guarded build is ineligible, evaluate a desktop-only directory package and a separate Android build on GitHub. The latter would need a build-time exclusion of Node code, an explicit platform guard, documented updates and migration, and real Android replacement and recovery tests. Splitting distribution requires a separate decision. A shared build using only public APIs would first need a safe answer for both link handling and recovery after interrupted binary replacement.
 
 ### Draft question for Obsidian maintainers
 

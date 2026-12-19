@@ -1,7 +1,7 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const load = require("./load.cjs");
-const platform = {isDesktop: false};
+const platform = {isDesktop: false, isDesktopApp: false};
 const { schedule } = load("triggers", {obsidian: {Platform: platform}});
 const off = { startup: false, resume: false, delay: 0, interval: 0, minimum: 0 };
 
@@ -31,7 +31,7 @@ function fixture(t) {
       if (focus.get(name) === callback) focus.delete(name);
     },
   };
-  t.after(() => { platform.isDesktop = false; });
+  t.after(() => { platform.isDesktop = platform.isDesktopApp = false; });
   t.mock.method(global, "setTimeout", (callback, delay) => {
     const id = next++;
     timers.set(id, { callback, delay });
@@ -127,10 +127,11 @@ test("minimum automatic interval coalesces all sources and preserves the last de
 });
 
 test("desktop focus and visibility resume share one timer and cleanup removes both", t => {
-  platform.isDesktop = true;
+  platform.isDesktopApp = true;
   const f = fixture(t);
   const stop = f.start({resume: true});
   f.ready();
+  assert.equal(f.focusEvents.size, 1);
   f.focus();
   f.foreground("visible");
   assert.equal(f.timers.size, 1);
@@ -296,6 +297,18 @@ test("a failing optional observer cannot interfere with scheduling", t => {
   const f = fixture(t);
   const stop = f.start({startup: true}, {}, () => { throw new Error("debug unavailable"); });
   f.ready();
+  f.fireTimers();
+  assert.equal(f.runs(), 1);
+  stop();
+});
+
+test("desktop layout on a mobile runtime still uses visibility alone", t => {
+  platform.isDesktop = true;
+  const f = fixture(t);
+  const stop = f.start({resume: true});
+  f.ready();
+  assert.equal(f.focusEvents.size, 0);
+  f.foreground("visible");
   f.fireTimers();
   assert.equal(f.runs(), 1);
   stop();

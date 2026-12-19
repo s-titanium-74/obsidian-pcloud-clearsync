@@ -4,7 +4,7 @@ const fs = require("node:fs/promises");
 const os = require("node:os");
 const path = require("node:path");
 const load = require("./load.cjs");
-const {Archive} = load("archive", {obsidian:{Platform:{isDesktop:false}}});
+const {Archive} = load("archive", {obsidian:{Platform:{isDesktopApp:false}}});
 const {version} = load("paths");
 
 async function fixture(t) {

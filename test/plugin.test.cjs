@@ -15,8 +15,9 @@ test("the build contains the mobile-compatible production manifest", () => {
   assert.equal(manifest.isDesktopOnly, false);
 });
 
-function fixture(isDesktop = true) {
+function fixture(isDesktop = true, isDesktopApp = isDesktop) {
   const notices = [];
+  const imports = [];
   const buttons = new Map();
   let secret = "";
   let modal;
@@ -93,14 +94,15 @@ function fixture(isDesktop = true) {
     activeDocument: {createDocumentFragment: element, createElement: element},
     module, AbortController, URLSearchParams, FormData, window: {setTimeout, clearTimeout, setInterval, clearInterval},
     require(name) {
+      imports.push(name);
       assert.equal(name, "obsidian");
-      return { Plugin, Notice, Modal, Setting, Platform: {isDesktop},
+      return { Plugin, Notice, Modal, Setting, Platform: {isDesktop, isDesktopApp},
         getIcon: () => true, setIcon: (el, icon) => { el.icon = icon; }, PluginSettingTab: class { containerEl = element(); } };
     },
   };
   runInNewContext(source, context);
   const plugin = new module.exports.default();
-  return {plugin, notices, buttons, context, modal: () => modal};
+  return {plugin, notices, buttons, context, imports, modal: () => modal};
 }
 
 test("status, settings, cancellation and stale callbacks survive unload and reload", async () => {
@@ -393,3 +395,38 @@ test("startup recovery precedes layout and blocks automatic triggers even withou
   assert.equal(plugin.syncState(), "Disconnected");
   assert.equal(typeof plugin.stopTriggers, "function");
 });
+
+for (const desktopUI of [true, false]) {
+  test("mobile runtime loads the built plugin and scans twice without Node, desktop UI " + desktopUI, async t => {
+    const {plugin, context, imports} = fixture(desktopUI, false);
+    t.after(() => plugin.onunload());
+    Object.assign(context, {TextEncoder, crypto});
+    let reads = 0, listings = 0, nativeCalls = 0;
+    plugin.app.vault.adapter = {
+      getBasePath() { nativeCalls++; throw Error("Native access unavailable"); },
+      exists: async () => false,
+      list: async dir => ({files: dir ? [] : ["note.md"], folders: []}),
+      stat: async path => path === "" ? {type: "folder"} :
+        path === "note.md" ? {type: "file", size: 1, mtime: 1000} : null,
+      readBinary: async () => new Uint8Array([++reads]).buffer,
+    };
+    context.fetch = async () => {
+      listings++;
+      return Response.json({result: 0, metadata: {folderid: 7, isfolder: true, contents: []}});
+    };
+    await plugin.onload();
+    assert.equal(plugin.recoveryBlocked, false);
+    assert.equal(!!plugin.ribbon, !desktopUI);
+    plugin.auth.session = () => ({account: "42", region: "EU", token: "fixture"});
+    plugin.root = () => ({id: 7, path: "/"});
+    plugin.prefs.mode = "manual";
+    for (let i = 1; i <= 2; i++) {
+      await plugin.runSync("Startup");
+      assert.equal(listings, i);
+      assert.equal(reads, i);
+      assert.equal(plugin.scans.local.size, 0);
+      assert.equal(nativeCalls, 0);
+      assert.deepEqual([...new Set(imports)], ["obsidian"]);
+    }
+  });
+}

@@ -48,9 +48,9 @@ export class Local implements Store {
 
     private async nativeStat(path: string): Promise<NativeStat | undefined> {
         const desktop = this.adapter as DataAdapter & { getBasePath?: () => string };
-        if (!Platform.isDesktop || !desktop.getBasePath) return;
-        const nodeRequire = require;
-        const fs = nodeRequire("fs").promises;
+        // UI mode can differ from the runtime. Load Node only inside the desktop app.
+        if (!Platform.isDesktopApp || !desktop.getBasePath) return;
+        const fs = require("fs").promises;
         const stat = await fs.lstat(desktop.getBasePath() + "/" + path, { bigint: true });
         if (stat.isSymbolicLink()) throw new SafeError("Symbolic links are unsupported for sync.");
         return stat;

@@ -14,7 +14,7 @@ The target is a manually approved GitHub beta for Windows and Android. No tag, r
 
 Tag the approved commit with the exact manifest version, without a leading v. CI checks the version and embedded client ID and produces an Actions artifact. It does not publish a GitHub release. Download the artifact, verify the ZIP checksum and compare the extracted plugin files with the individual assets and the tested candidate. Attach `main.js`, `manifest.json`, `styles.css`, the ZIP and checksum to a GitHub prerelease. Include the test scope, known limitations, update and recovery instructions. Confirm installation from the downloaded files in a fresh disposable vault.
 
-Community directory submission is a separate decision. Follow the [current submission steps](https://docs.obsidian.md/plugins/releasing/submit-plugin) and [developer policies](https://docs.obsidian.md/community-directory/developer-policies). Revisit the published release type, manifest, compatibility and required disclosures before submission.
+Community directory submission is a separate decision. Confirm the [desktop runtime guard](beta-review.md#keeping-android-support-during-directory-review) is acceptable for the shared package before submitting. Follow the [current submission steps](https://docs.obsidian.md/plugins/releasing/submit-plugin) and [developer policies](https://docs.obsidian.md/community-directory/developer-policies). Revisit the published release type, manifest, compatibility and required disclosures before submission.
 
 ## Rollback
 

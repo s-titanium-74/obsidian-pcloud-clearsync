@@ -22,7 +22,7 @@ async function fixture(t, isDesktop) {
   await fs.mkdir(abs("notes"));
   await fs.writeFile(abs(target), before);
   const { Local } = load("local", {
-    obsidian: { Platform: { isDesktop }, FileSystemAdapter },
+    obsidian: { Platform: { isDesktopApp: isDesktop, isDesktop: !isDesktop }, FileSystemAdapter },
     fs: { promises: { lstat: fs.lstat } },
   });
   const expected = await version(Uint8Array.from(before), null);
