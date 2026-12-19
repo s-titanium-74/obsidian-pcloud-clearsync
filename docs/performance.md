@@ -1,5 +1,18 @@
 # Measuring sync time
 
+## Windows comparison after the large-vault changes
+
+For [#54](https://github.com/s-titanium-74/obsidian-pcloud-clearsync/issues/54), we alternated the two test packages on Windows for three normal application launches each. The same dedicated pCloud app folder and vault held two unchanged files. Each launch ran one startup preview followed by one repeat preview via the scheduled sync handler in the same process. Manual review was enforced and the other automatic triggers were disabled. Both builds started with a populated cache.
+
+| Build | Startup previews (ms) | Median (ms) | Repeat previews (ms) | Median (ms) |
+| --- | --- | ---: | --- | ---: |
+| d68f3b06 | 564 / 499 / 493 | 499 | 487 / 485 / 481 | 485 |
+| 7edb1e19 | 493 / 517 / 503 | 503 | 469 / 499 / 749 | 499 |
+
+The plugin's own timer covers loading the scan cache when needed, checking the trees and preparing the result. App launch, waiting for a trigger and applying a plan are excluded. All 12 checks reported no changes and two cache hits per side. No plan was applied. The original plugin files and preferences were restored and verified after normal exit.
+
+Neither median improved in this small sample. The startup difference was 4 ms and the repeat difference was 14 ms, both smaller than the observed variation. Both builds already cached every file. The [10,000-file simulation](scale.md) exercises cache overflow and checkpoint writes, which this test never reached. Network latency was uncontrolled. Android and production app validation remain open.
+
 ## First sync after restarting Obsidian
 
 ### Windows desktop
