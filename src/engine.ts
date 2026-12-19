@@ -1,5 +1,5 @@
 import type { Archive } from "./archive";
-import { SafeError } from "./errors";
+import { DeferredEdit, SafeError } from "./errors";
 import { checkSignal, excluded, same, validateCombined, validatePath, version } from "./paths";
 import type { Action, Choice, Limits, Plan, Progress, Snapshot, Step, Store, Version } from "./types";
 
@@ -192,6 +192,7 @@ export class Engine {
         let result: Version | undefined;
         try {
             const localData = await this.checked(this.local, path, local, signal);
+            this.local.checkEdits?.(path, localData);
             const remoteData = await this.checked(this.remote, path, remote, signal);
             const targetLocal = action === "download" || action === "delete-local";
             const target = targetLocal ? this.local : this.remote;
@@ -202,6 +203,7 @@ export class Engine {
             const sourceData = targetLocal ? remoteData : localData;
             if (targetData) backup = await this.archive.backup(path, targetData, reason);
             await this.checked(source, path, sourceVersion, signal);
+            if (!targetLocal) this.local.checkEdits?.(path, localData);
             if (action === "upload" || action === "download") {
                 if (!sourceData || !sourceVersion) throw new SafeError("The planned source no longer exists.");
                 await target.write(path, sourceData, targetVersion, signal);
@@ -213,7 +215,8 @@ export class Engine {
             await this.checked(target, path, result, signal);
             await this.checked(source, path, result, signal);
         } catch (failure) {
-            await this.archive.record({ path, time: Date.now(), reason, outcome: "failed", backup });
+            const outcome = failure instanceof DeferredEdit ? "deferred" : "failed";
+            await this.archive.record({ path, time: Date.now(), reason, outcome, backup });
             throw failure;
         }
         if (result) baseline.set(path, result);
@@ -224,7 +227,7 @@ export class Engine {
     }
 
     async apply(plan: Plan, confirmLarge: boolean, retentionDays: number, signal: AbortSignal,
-        progress: (p: Progress) => void, choices?: ReadonlyMap<string, Choice>): Promise<void> {
+        progress: (p: Progress) => void, choices?: ReadonlyMap<string, Choice>): Promise<number> {
         if (running.has(this.archive.scope)) throw new SafeError("A sync is already running.");
         const preview = this.previews.get(plan);
         if (!preview || plan.scope !== this.archive.scope) throw new SafeError("Generate a fresh sync preview.");
@@ -247,15 +250,22 @@ export class Engine {
             const baseline = new Map(fresh.baseline);
             const total = steps.length;
             let done = 0;
+            let deferred = 0;
             for (const step of steps) {
                 checkSignal(signal);
                 progress({ done, total, path: step.path });
                 checkSignal(signal);
-                await this.execute(step, baseline, signal);
+                try {
+                    await this.execute(step, baseline, signal);
+                } catch (error) {
+                    if (!(error instanceof DeferredEdit)) throw error;
+                    deferred++;
+                }
                 done++;
             }
             checkSignal(signal);
             progress({ done, total, path: "" });
+            return deferred;
         } finally {
             running.delete(this.archive.scope);
         }

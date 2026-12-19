@@ -3,7 +3,8 @@ import { Platform, type App, type DataAdapter } from "obsidian";
 import type { Snapshot, Store, Version, CacheEntry, ScanCache } from "./types";
 import { checkSignal, excluded, registerPath, same, validatePath, version } from "./paths";
 import type { SyncStatus } from "./status";
-import { SafeError } from "./errors";
+import { DeferredEdit, SafeError } from "./errors";
+import { checkEdits, isMarkdown, prepareMarkdown } from "./markdown";
 
 type NativeStat = {
     isSymbolicLink(): boolean;
@@ -210,11 +211,16 @@ export class Local implements Store {
         return { data, mtime: after.mtime };
     }
 
-    private async verify(path: string, expected: Version | undefined, signal: AbortSignal): Promise<void> {
+    checkEdits(path: string, data: Uint8Array | null): void {
+        checkEdits(this.app, path, data);
+    }
+
+    private async verify(path: string, expected: Version | undefined, signal: AbortSignal) {
         const current = await this.read(path, signal);
         if (!same(current ? await version(current, null) : undefined, expected)) {
             throw new SafeError("Local file changed after planning.");
         }
+        return current;
     }
 
     private get journal(): string {
@@ -287,17 +293,21 @@ export class Local implements Store {
 
     // A single immutable record covers every crash point. An observed third
     // version or an impossible combination always leaves the record in place.
-    private async reconcile(record: Replacement, digest: Version): Promise<void> {
+    private async reconcile(record: Replacement, digest: Version, declined = false): Promise<void> {
         const { path, id, before, after } = record;
         const { stage, aside } = siblings(path, id);
         const old = await this.inspect(aside);
         const staged = await this.inspect(stage);
         const target = await this.inspect(path);
-        const rollback = !old && same(target, before);
-        const installed = !staged && same(target, after);
+        const copied = record.format === 2;
+        // A rejected process callback never returned replacement text. A concurrent
+        // save may have updated the note while Obsidian queued the callback.
+        const untouched = copied && declined && target && old && staged;
+        const rollback = (copied || !old) && same(target, before);
+        const installed = (copied || !staged) && same(target, after);
         const gap = !target && !!old;
         if ((old && !same(old, before)) || (staged && !same(staged, after))
-            || !(rollback || installed || gap)) {
+            || !(rollback || installed || gap || untouched)) {
             throw new SafeError("Local replacement needs manual recovery. Preserve all versions before retrying sync.");
         }
         await this.expect(this.journal, digest);
@@ -306,13 +316,15 @@ export class Local implements Store {
             await this.expect(path, undefined);
             await this.rename(aside, path);
         }
-        const final = installed ? after : before;
-        if (staged || (old && installed)) {
-            const leftover = staged ? stage : aside;
-            await this.expect(leftover, staged ? after : before);
+        const final = untouched ? target : installed ? after : before;
+        const cleanup = async (file: string, expected: Version) => {
+            await this.expect(file, expected);
             await this.expect(path, final);
-            await this.adapter.remove(leftover);
-        }
+            await this.expect(this.journal, digest);
+            await this.adapter.remove(file);
+        };
+        if (staged) await cleanup(stage, after);
+        if (old && !gap) await cleanup(aside, before);
         await this.expect(path, final);
         await this.expect(this.journal, digest);
         await this.adapter.remove(this.journal);
@@ -369,33 +381,51 @@ export class Local implements Store {
         let published = false;
         try {
             await this.expect(stage, after);
-            await this.verify(path, expected, signal);
+            const original = await this.verify(path, expected, signal);
             checkSignal(signal);
-            if (!expected) {
+            if (!expected || !original) {
+                this.checkEdits(path, null);
                 await this.rename(stage, path);
                 await this.verify(path, after, signal);
                 return;
             }
+            const process = isMarkdown(path) ? prepareMarkdown(this.app, path, original, data, signal) : null;
             await this.expect(aside, undefined);
-            const record: Replacement = { format: 1, id, path, before: expected, after };
+            const record: Replacement = { format: process ? 2 : 1, id, path, before: expected, after };
+            // Publish first so even an interrupted copy cannot be mistaken for a safe replacement.
             const digest = await this.publish(record);
             published = true;
+            let declined = false;
             try {
                 await this.expect(aside, undefined);
+                if (process) {
+                    await this.adapter.writeBinary(aside, original.slice().buffer);
+                    await this.expect(aside, expected);
+                    await this.expect(this.journal, digest);
+                }
                 await this.expect(stage, after);
                 await this.verify(path, expected, signal);
                 checkSignal(signal);
-                await this.rename(path, aside);
-                await this.expect(this.journal, digest);
-                await this.expect(aside, expected);
-                await this.expect(stage, after);
-                await this.expect(path, undefined);
-                checkSignal(signal);
-                await this.rename(stage, path);
+                if (process) {
+                    try {
+                        await process();
+                    } catch (error) {
+                        declined = error instanceof DeferredEdit;
+                        throw error;
+                    }
+                } else {
+                    await this.rename(path, aside);
+                    await this.expect(this.journal, digest);
+                    await this.expect(aside, expected);
+                    await this.expect(stage, after);
+                    await this.expect(path, undefined);
+                    checkSignal(signal);
+                    await this.rename(stage, path);
+                }
             } finally {
                 // Once the original may have moved, finish or roll back even if
                 // cancellation or plugin unload has aborted the operation.
-                await this.reconcile(record, digest);
+                await this.reconcile(record, digest, declined);
             }
             await this.verify(path, after, signal);
         } finally {
@@ -404,8 +434,9 @@ export class Local implements Store {
     }
 
     async remove(path: string, expected: Version, signal: AbortSignal): Promise<void> {
-        await this.verify(path, expected, signal);
+        const original = await this.verify(path, expected, signal);
         checkSignal(signal);
+        this.checkEdits(path, original);
         await this.track(path, async () => {
             await this.adapter.remove(path);
             await this.verify(path, undefined, signal);

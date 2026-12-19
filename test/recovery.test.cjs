@@ -35,7 +35,7 @@ async function fixture(t) {
         remove: p => fs.unlink(absolute(p)),
         rmdir: (p, recursive) => fs.rm(absolute(p), {recursive}),
     };
-    const app = {vault:{configDir:".obsidian", adapter}};
+    const app = require("./vault.cjs")(adapter);
     const archive = new Archive(app, "test scope");
     return {app, adapter, archive, absolute};
 }

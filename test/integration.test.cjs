@@ -1,3 +1,4 @@
+const vaultApp = require("./vault.cjs");
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
@@ -160,7 +161,7 @@ class FakePcloud {
 test("real stores and recovery archive cooperate through first sync, no-op, changes, deletions and recovery", async t => {
   const root = await fs.mkdtemp(join(tmpdir(), "clearsync-integration-"));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
-  const app = { vault: { adapter: Object.assign(new FileSystemAdapter(), vaultAdapter(root)), configDir: ".obsidian" } };
+  const app = vaultApp(Object.assign(new FileSystemAdapter(), vaultAdapter(root)));
   await app.vault.adapter.mkdir(".obsidian");
   await app.vault.adapter.mkdir("local");
   await app.vault.adapter.write("local/first.md", "local original");
@@ -253,7 +254,7 @@ test("restored scans detect same-size edits made while the app was closed", asyn
   async function start() {
     const adapter = Object.assign(new FileSystemAdapter(), vaultAdapter(root));
     const app = {
-      vault: { adapter, configDir: ".obsidian" },
+      ...vaultApp(adapter),
       loadLocalStorage: () => stored ? JSON.parse(stored) : null,
       saveLocalStorage: (_, value) => { stored = JSON.stringify(value); },
     };

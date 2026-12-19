@@ -208,7 +208,7 @@ test("local store stages writes, verifies expected contents, and excludes settin
         },
         writeBinary: (value,data) => fs.writeFile(abs(value),new Uint8Array(data)),
         rename: async (from,to) => {
-            if (locked && from === "notes/a.md") throw new Error("Private path: " + from);
+            if (locked && from === "notes/a.bin") throw new Error("Private path: " + from);
             if (await adapter.exists(to)) throw new Error("Destination exists");
             return fs.rename(abs(from),abs(to));
         },
@@ -232,16 +232,16 @@ test("local store stages writes, verifies expected contents, and excludes settin
     const local = new Local(app, undefined, cache);
     await adapter.mkdir("settings");
     await adapter.writeBinary("settings/config.json",bytes("private").buffer);
-    await local.write("notes/a.md",bytes("first"),undefined,signal);
+    await local.write("notes/a.bin",bytes("first"),undefined,signal);
     const fixedTime = new Date("2025-01-01T00:00:00Z");
-    await fs.utimes(abs("notes/a.md"), fixedTime, fixedTime);
+    await fs.utimes(abs("notes/a.bin"), fixedTime, fixedTime);
     reads = listings = 0;
-    const first = (await local.scan(signal)).get("notes/a.md");
+    const first = (await local.scan(signal)).get("notes/a.bin");
     assert.equal(reads, 1);
     assert.equal(listings, 2);
-    const canCache = cache.has("notes/a.md");
+    const canCache = cache.has("notes/a.bin");
     reads = listings = 0;
-    assert.deepEqual([...await new Local(app, undefined, cache).scan(signal)], [["notes/a.md", first]]);
+    assert.deepEqual([...await new Local(app, undefined, cache).scan(signal)], [["notes/a.bin", first]]);
     assert.equal(reads, canCache ? 0 : 1);
     assert.equal(listings, 2);
     // Uncertain timestamp precision and mobile adapters always read.
@@ -259,34 +259,34 @@ test("local store stages writes, verifies expected contents, and excludes settin
     assert.equal(reads, 2);
     platform.isDesktopApp = true;
     await local.scan(signal);
-    const oldStat = await fs.stat(abs("notes/a.md"));
-    await fs.writeFile(abs("notes/a.md"), "other");
-    await fs.utimes(abs("notes/a.md"), oldStat.atime, oldStat.mtime);
-    const modified = (await local.scan(signal)).get("notes/a.md");
+    const oldStat = await fs.stat(abs("notes/a.bin"));
+    await fs.writeFile(abs("notes/a.bin"), "other");
+    await fs.utimes(abs("notes/a.bin"), oldStat.atime, oldStat.mtime);
+    const modified = (await local.scan(signal)).get("notes/a.bin");
     assert.notEqual(modified.hash, first.hash);
     assert.equal(modified.size, first.size);
     assert.equal(modified.mtime, first.mtime);
-    await assert.rejects(local.remove("notes/a.md", first, signal), /changed/);
-    await fs.writeFile(abs("notes/a.md"), "first");
-    await local.write("notes/a.md",bytes("second"),first,signal);
-    assert.equal(new TextDecoder().decode(await local.read("notes/a.md",signal)),"second");
-    await assert.rejects(local.write("notes/a.md",bytes("stale"),first,signal), /changed/);
-    const second = (await local.scan(signal)).get("notes/a.md");
+    await assert.rejects(local.remove("notes/a.bin", first, signal), /changed/);
+    await fs.writeFile(abs("notes/a.bin"), "first");
+    await local.write("notes/a.bin",bytes("second"),first,signal);
+    assert.equal(new TextDecoder().decode(await local.read("notes/a.bin",signal)),"second");
+    await assert.rejects(local.write("notes/a.bin",bytes("stale"),first,signal), /changed/);
+    const second = (await local.scan(signal)).get("notes/a.bin");
     locked = true;
-    await assert.rejects(local.write("notes/a.md",bytes("locked"),second,signal), {
+    await assert.rejects(local.write("notes/a.bin",bytes("locked"),second,signal), {
         message: "Unable to commit the local download. Close any apps using the file, check vault write access, and try a fresh sync preview."
     });
-    assert.equal(new TextDecoder().decode(await local.read("notes/a.md",signal)),"second");
-    assert.deepEqual(await adapter.list("notes"), {files:["notes/a.md"], folders:[]});
+    assert.equal(new TextDecoder().decode(await local.read("notes/a.bin",signal)),"second");
+    assert.deepEqual(await adapter.list("notes"), {files:["notes/a.bin"], folders:[]});
     // A locked original stays untouched on mobile too.
     platform.isDesktopApp = false;
-    await assert.rejects(local.write("notes/a.md",bytes("mobile"),second,signal), /Unable to commit/);
-    assert.equal(new TextDecoder().decode(await local.read("notes/a.md",signal)),"second");
-    assert.deepEqual(await adapter.list("notes"), {files:["notes/a.md"], folders:[]});
+    await assert.rejects(local.write("notes/a.bin",bytes("mobile"),second,signal), /Unable to commit/);
+    assert.equal(new TextDecoder().decode(await local.read("notes/a.bin",signal)),"second");
+    assert.deepEqual(await adapter.list("notes"), {files:["notes/a.bin"], folders:[]});
     locked = false;
-    await local.write("notes/a.md",bytes("mobile"),second,signal);
-    assert.equal(new TextDecoder().decode(await local.read("notes/a.md",signal)),"mobile");
-    assert.deepEqual(await adapter.list("notes"), {files:["notes/a.md"], folders:[]});
+    await local.write("notes/a.bin",bytes("mobile"),second,signal);
+    assert.equal(new TextDecoder().decode(await local.read("notes/a.bin",signal)),"mobile");
+    assert.deepEqual(await adapter.list("notes"), {files:["notes/a.bin"], folders:[]});
     platform.isDesktopApp = true;
     await assert.rejects(local.write("SETTINGS/a.md",bytes("private"),undefined,signal), /Excluded/);
     await fs.symlink(abs("settings/config.json"),abs("link.md"));
@@ -297,12 +297,12 @@ test("local store stages writes, verifies expected contents, and excludes settin
     aborted.abort();
     await assert.rejects(local.scan(aborted.signal), /cancelled/);
     assert.deepEqual(cache, completedCache);
-    await fs.writeFile(abs("notes/A.md"), "alias");
+    await fs.writeFile(abs("notes/A.bin"), "alias");
     if ((await adapter.list("notes")).files.length === 2) {
         await assert.rejects(local.scan(signal), /Conflicting/);
-        await fs.unlink(abs("notes/A.md"));
+        await fs.unlink(abs("notes/A.bin"));
     }
-    await fs.unlink(abs("notes/a.md"));
+    await fs.unlink(abs("notes/a.bin"));
     assert.equal((await local.scan(signal)).size, 0);
     assert.equal(cache.size, 0);
 });

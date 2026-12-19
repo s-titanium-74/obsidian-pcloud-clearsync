@@ -13,6 +13,10 @@ export function reviewOutcome(review: Review): SyncOutcome {
   return review.plan?.steps.some(step => step.action !== "skip") ? "pending" : "clean";
 }
 
+export function deferredMessage(count: number): string {
+  return count ? ` Markdown updates deferred: ${count}. Check the notes and retry after saving.` : "";
+}
+
 function decision(step: Step, options: SyncOptions): Choice {
   if (options.mode !== "auto") return "defer";
   // The only conflict with a missing side is an edit versus a deletion.
@@ -48,12 +52,12 @@ export async function prepare(engine: Engine, options: SyncOptions, signal: Abor
   }
 
   const pending = changes.filter(step => choices.get(step.path) === "defer").length;
-  const count = changes.length - pending;
   // Apply even when files agree to checkpoint new matches and prune expired
   // backups. A deferred path retains its previous baseline.
-  await engine.apply(plan, false, options.days, signal, progress, choices);
+  const held = await engine.apply(plan, false, options.days, signal, progress, choices);
+  const count = changes.length - pending - held;
   const status = count ? "Applied " + count + (count === 1 ? " change." : " changes.") : "No changes applied.";
-  if (!pending) return { choices, status };
+  if (!pending && !held) return { choices, status };
 
   // Never reuse a consumed plan. Re-read the remaining conflicts and show
   // any changes that arrived during the run without auto-applying them.
@@ -63,6 +67,6 @@ export async function prepare(engine: Engine, options: SyncOptions, signal: Abor
   return {
     plan: next,
     choices: new Map(remaining.map(step => [step.path, "defer" as const])),
-    status: status + " Pending review: " + remaining.length + ".",
+    status: status + deferredMessage(held) + " Pending review: " + remaining.length + ".",
   };
 }
