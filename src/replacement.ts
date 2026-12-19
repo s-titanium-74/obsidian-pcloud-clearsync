@@ -4,7 +4,8 @@ import type { Version } from "./types";
 import { isRecord } from "./validation";
 
 export interface Replacement {
-    format: 1;
+    // 1 moves the original aside. 2 keeps a copy while Vault.process writes in place.
+    format: 1 | 2;
     id: string;
     path: string;
     before: Version;
@@ -31,12 +32,12 @@ export async function encodeRecord(record: Replacement): Promise<Uint8Array> {
 
 export async function decodeRecord(data: Uint8Array): Promise<Replacement> {
     const parsed: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(data));
-    if (isRecord(parsed) && parsed.format === 1 && typeof parsed.path === "string"
+    if (isRecord(parsed) && (parsed.format === 1 || parsed.format === 2) && typeof parsed.path === "string"
         && typeof parsed.id === "string" && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(parsed.id)
         && valid(parsed.before) && valid(parsed.after)) {
         validatePath(parsed.path);
         const { path, id, before, after } = parsed;
-        const record: Replacement = { format: 1, id, path, before, after };
+        const record: Replacement = { format: parsed.format, id, path, before, after };
         const expected = await encodeRecord(record);
         if (expected.length === data.length && expected.every((byte, i) => data[i] === byte)) return record;
     }

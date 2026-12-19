@@ -1,7 +1,7 @@
 import { App, Modal, Notice, TFile } from "obsidian";
 import type { Archive } from "./archive";
 import { requiresConfirmation, selectedAction, type Engine } from "./engine";
-import { prepare, reviewOutcome, type SyncOutcome } from "./policy";
+import { deferredMessage, prepare, reviewOutcome, type SyncOutcome } from "./policy";
 import { safeMessage } from "./errors";
 import type { Action, Choice, Plan, Progress, Root, SyncOptions, Version } from "./types";
 
@@ -264,9 +264,10 @@ function renderReview(dialog: OperationModal, engine: Engine, plan: Plan, choice
     dialog.run(async () => {
       try {
         status.setText("Applying sync plan…");
-        await engine.apply(plan, confirm.checked, options.days, signal, progress, choices);
-        const deferred = plan.steps.filter(step => choices.get(step.path) === "defer").length;
-        const message = deferred ? `Sync completed with ${deferred} deferred changes pending.` : "Sync completed.";
+        const held = await engine.apply(plan, confirm.checked, options.days, signal, progress, choices);
+        const deferred = held + plan.steps.filter(step => choices.get(step.path) === "defer").length;
+        const message = held ? `Pending changes: ${deferred}.` + deferredMessage(held) :
+          deferred ? `Sync completed with ${deferred} deferred changes pending.` : "Sync completed.";
         result(message, deferred ? "pending" : "clean");
         if (dialog.active) status.setText(message);
         if (!deferred) dialog.closeAfterSuccess();

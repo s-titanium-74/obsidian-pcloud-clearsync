@@ -1,3 +1,4 @@
+const vaultApp = require("./vault.cjs");
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
@@ -44,6 +45,8 @@ async function fixture(t, isDesktop) {
       }
       return { files, folders };
     },
+    read: path => fs.readFile(abs(path), "utf8"),
+    write: (path, text) => fs.writeFile(abs(path), text),
     async readBinary(path) { return Uint8Array.from(await fs.readFile(abs(path))).buffer; },
     async writeBinary(path, bytes) {
       if (offline) throw Error("offline");
@@ -60,7 +63,8 @@ async function fixture(t, isDesktop) {
       await fs.unlink(abs(path));
     },
   });
-  const local = () => new Local({ vault: { adapter, configDir: ".settings" } });
+  const app = vaultApp(adapter, ".settings");
+  const local = () => new Local(app);
   const write = (s = signal) => local().write(target, new Uint8Array(after), expected, s);
   const recover = () => local().recover(signal);
   const contents = async () => {
@@ -86,7 +90,7 @@ async function fixture(t, isDesktop) {
     const { id } = JSON.parse(await fs.readFile(abs(journal), "utf8"));
     return { aside: "notes/.clearsync-old-" + id, stage: "notes/.clearsync-stage-" + id };
   }
-  return { abs, adapter, write, recover, contents, interrupt };
+  return { abs, adapter, app, local, write, recover, contents, interrupt };
 }
 
 for (const desktop of [true, false]) {
@@ -194,4 +198,150 @@ test("an unexpected file created in the gap is never overwritten by stage or rol
   assert.deepEqual(state["notes/.clearsync-stage-" + id], after);
   await assert.rejects(f.recover());
   assert.deepEqual(await f.contents(), state);
+});
+
+const original = "旧版\r\n";
+const updated = "新版\r\n";
+async function noteFixture(t, path = "notes/a.md", desktop = true) {
+  const f = await fixture(t, desktop);
+  await f.adapter.remove(target);
+  await f.adapter.write(path, original);
+  const { vault, workspace } = f.app;
+  const file = vault.getFileByPath(path);
+  const leaves = [];
+  workspace.getLeavesOfType = type => type === "markdown" ? leaves : [];
+  const open = (text = original) => leaves.push({ view: { file, editor: { getValue: () => text } } });
+  const expected = await version(new TextEncoder().encode(original), null);
+  const replace = (bytes = Buffer.from(updated)) => f.local().write(path, Uint8Array.from(bytes), expected, signal);
+  return { ...f, path, vault, open, replace, expected };
+}
+
+for (const [path, desktop] of [["notes/a.md", true], ["notes/B.MARKDOWN", false]]) {
+  for (const opened of [false, true]) {
+    test(path + " uses Vault.process when " + (opened ? "open" : "closed"), async t => {
+      const f = await noteFixture(t, path, desktop);
+      if (opened) f.open();
+      const process = t.mock.method(f.vault, "process");
+      const renames = [];
+      f.adapter.renamed = (from, to) => renames.push([from, to]);
+      await f.replace();
+      assert.equal(process.mock.callCount(), 1);
+      assert.ok(renames.every(pair => !pair.includes(path)));
+      assert.deepEqual(await f.contents(), { [path]: Buffer.from(updated) });
+    });
+  }
+}
+
+const deferred = error => error.constructor.name === "DeferredEdit";
+
+test("unsaved changes in a second tab block replacement and deletion", async t => {
+  const f = await noteFixture(t);
+  f.open();
+  f.open("unsaved");
+  await assert.rejects(f.replace(), deferred);
+  await assert.rejects(f.local().remove(f.path, f.expected, signal), deferred);
+  assert.deepEqual(await f.contents(), { [f.path]: Buffer.from(original) });
+});
+
+test("a newly opened dirty tab is checked inside the process callback", async t => {
+  const f = await noteFixture(t);
+  const process = f.vault.process;
+  f.vault.process = (file, update) => {
+    f.open("just typed");
+    return process(file, update);
+  };
+  await assert.rejects(f.replace(), deferred);
+  assert.deepEqual(await f.contents(), { [f.path]: Buffer.from(original) });
+});
+
+test("Markdown with invalid UTF-8 or NUL is never silently converted or renamed", async t => {
+  const f = await noteFixture(t);
+  await assert.rejects(f.replace([255]), deferred);
+  await assert.rejects(f.replace([0]), deferred);
+  assert.deepEqual(await f.contents(), { [f.path]: Buffer.from(original) });
+});
+
+for (const phase of ["original", "missing", "installed", "partial"]) {
+  test("Markdown restart with " + phase + " content after an interrupted process", async t => {
+    const f = await noteFixture(t);
+    const remove = f.adapter.remove;
+    const rename = f.adapter.rename;
+    let interrupted = false;
+    f.vault.process = async (file, update) => {
+      const next = update(await f.adapter.read(file.path));
+      if (phase === "missing") await remove(file.path);
+      if (phase === "installed") await f.adapter.write(file.path, next);
+      if (phase === "partial") await f.adapter.write(file.path, next.slice(0, 1));
+      interrupted = true;
+      f.adapter.remove = f.adapter.rename = async () => { throw Error("offline"); };
+      throw Error("offline");
+    };
+    await assert.rejects(f.replace());
+    assert.ok(interrupted);
+    f.adapter.remove = remove;
+    f.adapter.rename = rename;
+    const state = await f.contents();
+    const { id, format } = JSON.parse(state[journal]);
+    assert.equal(format, 2);
+    assert.deepEqual(state["notes/.clearsync-old-" + id], Buffer.from(original));
+    assert.deepEqual(state["notes/.clearsync-stage-" + id], Buffer.from(updated));
+    if (phase === "partial") {
+      await assert.rejects(f.recover());
+      assert.deepEqual(await f.contents(), state);
+    } else {
+      await f.recover();
+      await f.recover();
+      assert.deepEqual(await f.contents(), { [f.path]: Buffer.from(phase === "installed" ? updated : original) });
+    }
+  });
+}
+
+test("a stale process callback cannot overwrite changed content", async t => {
+  const f = await noteFixture(t);
+  f.vault.process = async (file, update) => {
+    await f.adapter.write(file.path, "later edit");
+    await f.adapter.write(file.path, update(await f.adapter.read(file.path)));
+  };
+  await assert.rejects(f.replace(), deferred);
+  assert.deepEqual(await f.contents(), { [f.path]: Buffer.from("later edit") });
+});
+
+test("an unindexed Markdown file never falls back to rename", async t => {
+  const f = await noteFixture(t);
+  f.vault.getFileByPath = () => null;
+  await assert.rejects(f.replace(), deferred);
+  assert.deepEqual(await f.contents(), { [f.path]: Buffer.from(original) });
+});
+
+test("the process callback preserves a UTF-8 BOM in incoming bytes", async t => {
+  const f = await noteFixture(t);
+  const bytes = Buffer.from("\uFEFF" + updated);
+  await f.replace(bytes);
+  assert.deepEqual(await f.contents(), { [f.path]: bytes });
+});
+
+test("an older rename-aside record for Markdown still restores a missing original", async t => {
+  const f = await noteFixture(t);
+  const id = crypto.randomUUID();
+  const { encodeRecord } = load("replacement");
+  const record = {
+    format: 1, id, path: f.path, before: f.expected,
+    after: await version(new TextEncoder().encode(updated), null),
+  };
+  await f.adapter.rename(f.path, "notes/.clearsync-old-" + id);
+  await f.adapter.write("notes/.clearsync-stage-" + id, updated);
+  await f.adapter.writeBinary(journal, await encodeRecord(record));
+  await f.recover();
+  assert.deepEqual(await f.contents(), { [f.path]: Buffer.from(original) });
+});
+
+test("LF editor text matches CRLF disk text without normalizing the download", async t => {
+  const f = await noteFixture(t);
+  const before = "a\r\nb";
+  const after = "one\r\ntwo";
+  await f.adapter.write(f.path, before);
+  f.open("a\nb");
+  const expected = await version(new TextEncoder().encode(before), null);
+  await f.local().write(f.path, new TextEncoder().encode(after), expected, signal);
+  assert.deepEqual(await f.contents(), { [f.path]: Buffer.from(after) });
 });

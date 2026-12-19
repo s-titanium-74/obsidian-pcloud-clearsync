@@ -1,3 +1,4 @@
+const vaultApp = require("./vault.cjs");
 const {test} = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
@@ -150,7 +151,7 @@ async function fixture(t) {
   t.after(() => fs.rm(root, {recursive: true, force: true}));
   const adapter = disk(root);
   await adapter.mkdir(".obsidian");
-  const app = {vault: {adapter, configDir: ".obsidian"}};
+  const app = vaultApp(adapter);
   const provider = new Provider();
   const originalFetch = global.fetch;
   global.fetch = provider.fetch.bind(provider);
@@ -370,29 +371,29 @@ test("restart after an interrupted state commit reconciles content and restores 
 
 test("replacement interrupted with a missing target cannot propagate a remote deletion", async t => {
   const {adapter, provider, start, sync} = await fixture(t);
-  const run = await sync({"note.md": "original"});
+  const run = await sync({"note.txt": "original"});
   const baseline = await run.archive.snapshot();
-  provider.file(provider.root, "note.md", "cloud edit");
+  provider.file(provider.root, "note.txt", "cloud edit");
   const rename = adapter.rename;
   adapter.rename = async (from, to) => {
-    if (to === "note.md") throw new Error("storage unavailable");
+    if (to === "note.txt") throw new Error("storage unavailable");
     return rename(from, to);
   };
   await assert.rejects(run.apply(await run.preview()));
-  assert.equal(await adapter.exists("note.md"), false);
+  assert.equal(await adapter.exists("note.txt"), false);
   const backup = (await run.archive.history()).find(entry => entry.backup);
   assert.equal(await run.archive.previewText(backup.backup), "original");
   assert.deepEqual(await run.archive.snapshot(), baseline);
   await assert.rejects(start().preview());
   adapter.rename = rename;
   // The other device undid its edit while this device was offline.
-  provider.file(provider.root, "note.md", "original");
+  provider.file(provider.root, "note.txt", "original");
   const next = start();
   const plan = await next.preview();
   assert.deepEqual(plan.steps.map(step => step.action), ["skip"]);
-  assert.equal(await adapter.read("note.md"), "original");
-  assert.equal(provider.content("note.md"), "original");
-  assert.deepEqual((await adapter.list("")).files, ["note.md"]);
+  assert.equal(await adapter.read("note.txt"), "original");
+  assert.equal(provider.content("note.txt"), "original");
+  assert.deepEqual((await adapter.list("")).files, ["note.txt"]);
 });
 
 test("a missing record and orphaned original block deletion planning", async t => {

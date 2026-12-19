@@ -24,18 +24,19 @@ For a download that replaces a local file, ClearSync first saves a verified arch
 
 1. Write the download beside the destination as `.clearsync-stage-<id>`. Check its size and SHA-256 digest.
 2. Save and verify `pcloud-clearsync-replacement.json` under the vault configuration directory. This vault-wide record includes the relative path, operation ID and expected versions. It contains no account credentials or file bodies.
-3. Recheck the current file and move it to `.clearsync-old-<id>`. Verify the moved original and the staged bytes. Check that the destination remains vacant and rename the stage into place.
+3. For existing Markdown, save a verified copy of the original as `.clearsync-old-<id>` and update the indexed note in place using `Vault.process()`. The format 2 record identifies this operation. For other existing files, recheck the current file and move it to `.clearsync-old-<id>`. Verify the moved original and the staged bytes. Check that the destination remains vacant and rename the stage into place.
 4. Verify the installed bytes before removing the temporary original. Clear the record last. Retention and storage limits for the separate history backup still apply.
 
-The two renames leave a short gap. Close the target note and pause other editors or synchronization tools. An external writer can still race a final check. The adapter provides no guarantee that all writes survive a power failure.
+The format 1 rename sequence leaves a short gap. ClearSync still recovers earlier Markdown operations that used this sequence. Pause external editors and other synchronization tools. An external writer can still race a final check. The adapter provides no guarantee that all writes survive a power failure.
 
 ClearSync checks for unfinished work at plugin load, even offline, and before both preview and apply. Recovery can change local files before a read-only preview. It does not send changes to pCloud. Cancellation after the original moves can finish recovery before returning.
 
 | Verified state | Recovery |
 | --- | --- |
+| Original still in place with verified temporary copies (format 2) | Remove matching temporary copies and clear the record. |
 | Original still in place, no temporary original | Discard the matching stage if present and clear the record. |
 | Destination missing, temporary original intact | Restore the original name and verify the bytes before cleaning up. |
-| New version installed, stage absent | Verify and finish cleanup. The next preview checks both sides again. |
-| Unexpected content, damaged record or ambiguous state | Stop and preserve the available versions for manual review. |
+| New version installed, stage absent or verified (format 2) | Verify and finish cleanup. The next preview checks both sides again. |
+| Unexpected or partial content, damaged record or ambiguous state | Stop and preserve the available versions for manual review. |
 
 If recovery is blocked, stop syncing on all devices. Copy the entire vault including hidden files and configuration to independent storage. Preserve the remote tree too. Resolve temporary storage or permission issues and retry Sync in **Manual review**. If a file has changed, compare the copies outside the vault with the saved history and the remote version. Keep every distinct version. Do not guess which hidden files to delete or install an older build while a replacement is pending. When the record is missing and a temporary original remains, preserve it and get help before resuming sync.

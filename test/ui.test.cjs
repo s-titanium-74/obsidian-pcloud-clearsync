@@ -47,6 +47,7 @@ test("manual review shows decisions and text comparison, and requires confirmati
       assert.equal(signal.aborted, false);
       assert.equal(choices.get("b.md"), "remote");
       progress({done:1, total:3, path:"b.md"});
+      return 0;
     },
     async compare(reviewed, path) {
       assert.equal(reviewed, plan);
@@ -95,6 +96,7 @@ test("deferring a large deletion can remove confirmation and preserves pending c
   const engine = {preview: async () => plan, async apply(_, confirmed, _days, _signal, _progress, choices) {
     assert.equal(confirmed, false);
     assert.equal(choices.get("a.md"), "defer");
+    return 0;
   }};
   const done = showSync({}, {id:1,path:"/test"}, engine, options, new AbortController().signal,
     status => results.push(status));
@@ -117,7 +119,7 @@ test("automatic run displays completion without presenting an Apply button", asy
   let applied = 0;
   const results = [];
   const plan = {large:false, steps:[{path:"new.md", local:version, action:"upload", reason:"New local file"}]};
-  const engine = {preview:async () => plan, apply:async () => {applied++;}};
+  const engine = {preview:async () => plan, apply:async () => {applied++; return 0;}};
   const done = showSync({}, {id:1,path:"/test"}, engine, {...options, mode:"auto"}, new AbortController().signal,
     status => results.push(status));
   await tick();
@@ -214,7 +216,7 @@ test("successful manual and automatic syncs close after a short confirmation", a
     const {showSync, button} = setup();
     const engine = {
       preview: async () => ({large:false, steps:[{path:"note.md", local:version, action:"upload"}]}),
-      apply: async () => {},
+      apply: async () => 0,
     };
     let closed = false;
     const done = showSync({}, {id:1,path:"/"}, engine, {...options, mode}, new AbortController().signal,
@@ -244,7 +246,7 @@ test("failures and deferred decisions stay visible until closed", async t => {
       preview: async () => ({large:false, steps:[
         {path:"note.md", local:version, remote:version, action:"upload", conflict:!failure},
       ]}),
-      apply: async () => { if (failure) throw Error("failed"); },
+      apply: async () => { if (failure) throw Error("failed"); return 0; },
     };
     let closed = false;
     const done = showSync({}, {id:1,path:"/"}, engine, options, new AbortController().signal,
@@ -267,7 +269,7 @@ test("early dismissal and unload clear the pending close timer", async t => {
   for (const unload of [true, false]) {
     const {showSync, button} = setup();
     const life = new AbortController();
-    const engine = {preview: async () => ({steps: []}), apply: async () => {}};
+    const engine = {preview: async () => ({steps: []}), apply: async () => 0};
     const done = showSync({}, {id:1,path:"/"}, engine, {...options, mode:"semi"}, life.signal, () => {});
     await tick();
     assert.equal(timers.size, 1);
@@ -276,4 +278,20 @@ test("early dismissal and unload clear the pending close timer", async t => {
     await done;
     assert.equal(timers.size, 0);
   }
+});
+
+test("manual apply reports editing deferrals and keeps the result visible", async () => {
+  const {showSync, button} = setup();
+  const plan = {large:false, steps:[{path:"a.md", local:version, remote:version, action:"download", reason:"Changed"}]};
+  const engine = {preview:async () => plan, apply:async () => 1};
+  const results = [];
+  const done = showSync({}, {id:1,path:"/test"}, engine, options, new AbortController().signal,
+    (text, state) => results.push({text, state}));
+  await tick();
+  button("Apply plan").onclick();
+  await tick();
+  assert.equal(results.at(-1).state, "pending");
+  assert.match(results.at(-1).text, /Markdown updates deferred: 1/);
+  button("Close").onclick();
+  await done;
 });
