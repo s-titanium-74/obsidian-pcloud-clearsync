@@ -1,5 +1,33 @@
 # Sync time, requests and device writes
 
+## Fast F repeat sync ([#70](https://github.com/s-titanium-74/obsidian-pcloud-clearsync/issues/70))
+
+Compared with `feb42e2`, apply reuses downloaded bytes and [checks upload metadata](cloud.md). The 44-request prototype reused directory IDs after moves. This version resolves paths again, including before staging and immediately before replacement. The seven-change fixture takes 36 listing requests, five sets of three download requests and seven remote mutations.
+
+Run `node --expose-gc scripts/scale.cjs 100 50` three times per build. The fixture has 100 files in two directories, with 50 ms of artificial delay per HTTP request. Seven mutations include three uploads, two downloads and two deletions. Each run checks all final files and restores five backups. Times are medians in milliseconds. Counts are per run.
+
+| Phase | Requests | Time (ms) | Content downloads | File writes | Cache saves |
+|---|---:|---:|---:|---:|---:|
+| Preview and apply | 121 → 58 | 6,007 → 2,799 | 22 → 5 | 27 → 27 | 2 → 2 |
+| Following preview | 1 → 10 | 66 → 219 | 0 → 3 | 0 → 0 | 1 → 1 |
+| Both phases | 122 → 68 | 6,073 → 3,021 | 22 → 8 | 27 → 27 | 3 → 3 |
+
+The next preview hashes newly uploaded files before adding them to the verified cache. The combined timings are medians of paired sums. These are simulated requests and local adapter writes. Device performance and actual pCloud latency can differ.
+
+Run `node --expose-gc scripts/scale.cjs 100 0 --io` for a separate operation breakdown. Each row counts HTTP requests with a warm starting cache, except the restart rows which reload saved cache data.
+
+| Operation | Before | Fast F |
+|---|---:|---:|
+| No changes | 1 | 1 |
+| Upload 1 | 27 | 13 |
+| Restart preview after 1 upload | 1 | 4 |
+| Download 1 | 20 | 9 |
+| Upload 100 | 2,502 | 1,102 |
+| Restart preview after 100 uploads | 1 | 202 |
+| Download 100 | 1,703 | 603 |
+
+## Earlier measurements
+
 See [the follow-up profile](profile-68.md) for the cost of saving the scan cache after seven changes.
 
 [Issue #65](https://github.com/s-titanium-74/obsidian-pcloud-clearsync/issues/65) and [issue #66](https://github.com/s-titanium-74/obsidian-pcloud-clearsync/issues/66) compare `d2422f0` with the optimized implementation. [Per-run results](sync-io.csv) include download counts, state and history writes, and bytes written.

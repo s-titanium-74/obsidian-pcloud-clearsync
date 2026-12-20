@@ -13,9 +13,12 @@ export interface Store {
  checkEdits?(path: string, data: Uint8Array | null): void;
  recover?(signal: AbortSignal): Promise<void>;
  scan(signal: AbortSignal): Promise<Snapshot>;
- read(path: string, signal: AbortSignal): Promise<Uint8Array | null>;
+ beginApply?(): void;
+ endApply?(): void;
+ // A preliminary read is always followed by a fresh check before changing either side.
+ read(path: string, signal: AbortSignal, preliminary?: boolean): Promise<Uint8Array | null>;
  // Recheck expected (undefined = absent) immediately before commit.
- // Return "verified" only after independently verifying the final path and contents.
+ // Return "verified" only after checking the final path and contents or provider metadata.
  write(path: string, data: Uint8Array, expected: Version | undefined, signal: AbortSignal): Promise<void | "verified">;
  remove(path: string, expected: Version, signal: AbortSignal): Promise<void | "verified">;
 }

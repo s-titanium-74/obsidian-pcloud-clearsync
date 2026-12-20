@@ -320,5 +320,105 @@ test("restored scans detect same-size edits made while the app was closed", asyn
   const clean = await again.engine.preview(false, signal);
   assert.ok(clean.steps.every(step => step.action === "skip"));
   await again.engine.apply(clean, false, 30, signal, () => {});
-  assert.deepEqual(requests.mock.calls.map(c => new URL(c.arguments[0]).pathname), ["/listfolder"]);
+  const endpoints = () => requests.mock.calls.map(c => new URL(c.arguments[0]).pathname);
+  // A metadata-only install is rehashed once, even across a restart.
+  assert.equal(restarted.maps.remote.has("device.md"), false);
+  assert.deepEqual(endpoints(), ["/listfolder", "/getfilelink",
+    "/" + provider.child(rootId, "device.md").metadata.fileid, "/stat"]);
+  requests.mock.resetCalls();
+  await again.engine.preview(false, signal);
+  assert.deepEqual(endpoints(), ["/listfolder"]);
+});
+
+for (const fault of ["none", "edit", "move", "stage", "installed", "missing hash"]) {
+  test("upload checks during apply with " + fault, async t => {
+    const root = await fs.mkdtemp(join(tmpdir(), "clearsync-upload-"));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const app = vaultApp(Object.assign(new FileSystemAdapter(), vaultAdapter(root)));
+    const adapter = app.vault.adapter;
+    await adapter.mkdir(".obsidian");
+    await adapter.mkdir("notes");
+    const path = "notes/file.md";
+    await adapter.write(path, "original");
+    const provider = new FakePcloud();
+    const rootId = provider.folder(-1, "selected");
+    const folder = provider.folder(rootId, "notes");
+    provider.file(folder, "file.md", "original");
+    const cache = new Map();
+    const cloud = new Cloud({ region: "EU", account: "1", token: "mock-token" },
+      { id: rootId, path: "/selected" }, undefined, undefined, cache);
+    const archive = new Archive(app, "fixture:EU-1-" + rootId);
+    const engine = new Engine(new Local(app), cloud, archive);
+    const apply = async () => engine.apply(await engine.preview(false, signal), true, 30, signal, () => {});
+    const calls = [];
+    t.mock.method(global, "fetch", async (href, options) => {
+      const op = new URL(href).pathname;
+      calls.push(op);
+      const response = await provider.fetch(href, options);
+      if (op === "/uploadfile") {
+        const stage = provider.child(folder, options.body.get("file").name);
+        if (fault === "edit") provider.file(folder, "file.md", "parallel");
+        if (fault === "move") provider.entries.get(folder).metadata.name = "moved";
+        if (fault === "stage") provider.file(folder, stage.metadata.name, "tampered");
+        if (fault === "missing hash") {
+          const payload = await response.json();
+          delete payload.metadata[0].hash;
+          delete stage.metadata.hash;
+          return new Response(JSON.stringify(payload));
+        }
+      }
+      if (op === "/renamefile" && fault === "installed") provider.file(folder, "file.md", "tampered");
+      return response;
+    });
+    await apply();
+    const old = await archive.snapshot();
+    calls.length = 0;
+    await adapter.write(path, "new note");
+    if (fault === "none" || fault === "missing hash") {
+      await apply();
+      assert.equal(text(provider.child(folder, "file.md").data), "new note");
+      const downloads = calls.filter(op => op === "/getfilelink").length;
+      if (fault === "none") {
+        assert.equal(downloads, 1, "only download the old version for backup");
+        assert.equal(cache.has(path), false);
+      } else assert.ok(downloads >= 2, "missing metadata requires content verification");
+    } else {
+      await assert.rejects(apply());
+      assert.ok(calls.includes("/uploadfile"));
+      assert.equal(calls.includes("/renamefile"), fault === "installed");
+      assert.deepEqual(await archive.snapshot(), old);
+      if (fault !== "installed") assert.equal(text(provider.child(folder, "file.md").data),
+        fault === "edit" ? "parallel" : "original");
+    }
+    const history = await archive.history();
+    const backup = history.find(item => item.path === path && item.backup);
+    assert.ok(backup);
+    assert.equal(await adapter.read(await archive.restore(backup.backup, signal)), "original");
+  });
+}
+
+test("apply reuses a copy of verified bytes and rejects a changed deletion target", async t => {
+  const provider = new FakePcloud();
+  const root = provider.folder(-1, "selected");
+  const name = "note.md";
+  provider.file(root, name, "old");
+  const requests = t.mock.method(global, "fetch", provider.fetch.bind(provider));
+  const cloud = new Cloud({ region: "EU", account: "1", token: "mock-token" }, { id: root, path: "/selected" });
+  await cloud.scan(signal);
+  cloud.beginApply();
+  const expected = (await cloud.scan(signal)).get(name);
+  const copy = await cloud.read(name, signal, true);
+  copy[0] ^= 1;
+  assert.equal(text(await cloud.read(name, signal)), "old");
+  const downloads = () => requests.mock.calls.filter(c => new URL(c.arguments[0]).pathname === "/getfilelink").length;
+  assert.equal(downloads(), 1);
+  const modified = provider.child(root, name).metadata.modified;
+  provider.file(root, name, "new").modified = modified;
+  await assert.rejects(cloud.remove(name, expected, signal), /changed since planning/);
+  assert.equal(provider.mutations, 0);
+  assert.equal(text(await cloud.read(name, signal)), "new");
+  assert.equal(downloads(), 2);
+  cloud.endApply();
+  assert.equal(text(await cloud.read(name, signal)), "new");
+  assert.equal(downloads(), 3);
 });

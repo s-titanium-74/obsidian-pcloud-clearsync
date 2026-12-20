@@ -147,9 +147,9 @@ export class Engine {
     }
 
     private async checked(store: Store, path: string, expected: Version | undefined,
-        signal: AbortSignal): Promise<Uint8Array | null> {
+        signal: AbortSignal, preliminary = false): Promise<Uint8Array | null> {
         checkSignal(signal);
-        const data = await store.read(path, signal);
+        const data = await store.read(path, signal, preliminary);
         if (!same(data ? await version(data, null) : undefined, expected)) {
             throw new SafeError("A file changed after planning. Generate a new preview.");
         }
@@ -200,7 +200,7 @@ export class Engine {
         try {
             const localData = await this.checked(this.local, path, local, signal);
             this.local.checkEdits?.(path, localData);
-            const remoteData = await this.checked(this.remote, path, remote, signal);
+            const remoteData = await this.checked(this.remote, path, remote, signal, action !== "download" || !!localData);
             const targetLocal = action === "download" || action === "delete-local";
             const target = targetLocal ? this.local : this.remote;
             const source = targetLocal ? this.remote : this.local;
@@ -259,6 +259,7 @@ export class Engine {
                 progress({ done: total, total, path: "" });
                 return 0;
             }
+            this.remote.beginApply?.();
             const fresh = await this.createPlan(preview.preferLocal, signal);
             if (JSON.stringify(fresh.plan) !== JSON.stringify(preview.plan)
                 || JSON.stringify([...fresh.baseline].sort()) !== JSON.stringify([...preview.baseline].sort())) {
@@ -299,6 +300,7 @@ export class Engine {
             progress({ done, total, path: "" });
             return deferred;
         } finally {
+            this.remote.endApply?.();
             running.delete(this.archive.scope);
         }
     }

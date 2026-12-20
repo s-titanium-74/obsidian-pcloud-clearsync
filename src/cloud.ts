@@ -73,6 +73,30 @@ const parallelBytes = 24 * 1024 * 1024;
 
 export class Cloud implements Store {
   cacheHits = 0;
+  private applying = false;
+  private readonly scanned = new Map<string, Entry>();
+  private readonly recent = new Map<string, { key: string; data: Uint8Array }>();
+  private recentBytes = 0;
+
+  beginApply(): void {
+    this.applying = true;
+  }
+
+  endApply(): void {
+    this.applying = false;
+    this.scanned.clear();
+    this.recent.clear();
+    this.recentBytes = 0;
+  }
+
+  // Only retain small, verified downloads until this engine completes apply.
+  private remember(path: string, key: string | null, data: Uint8Array): void {
+    if (!key || this.recent.size >= 256 || this.recent.has(path) ||
+        this.recentBytes + data.byteLength > 8 * 1024 * 1024) return;
+    this.recent.set(path, { key, data: data.slice() });
+    this.recentBytes += data.byteLength;
+  }
+
   constructor(private readonly session: Session, private readonly root: Root,
     private readonly omit: (path: string) => boolean = excluded,
     private readonly nativeDownload?: NativeDownload,
@@ -217,6 +241,7 @@ export class Cloud implements Store {
 
   async scan(signal: AbortSignal): Promise<Snapshot> {
     this.cacheHits = 0;
+    this.scanned.clear();
     const versions: Snapshot = new Map();
     try {
       const { snapshot, pending, recursive } = await this.scanListing(signal);
@@ -238,6 +263,7 @@ export class Cloud implements Store {
           const result = await version(bytes, mtime(entry));
           checkSignal(controller.signal);
           versions.set(path, result);
+          this.remember(path, cacheKey(entry), bytes);
         });
         try {
           await Promise.all(tasks);
@@ -280,7 +306,8 @@ export class Cloud implements Store {
       // Keep a complete cache in its persisted order to avoid a redundant write.
       const reuse = this.cacheHits === pending.length && this.cache.size === pending.length;
       if (!reuse) this.cache.clear();
-      for (const { path, key } of pending) {
+      for (const { path, key, entry } of pending) {
+        if (this.applying) this.scanned.set(path, entry);
         const verified = versions.get(path)!;
         snapshot.set(path, { ...verified });
         if (!reuse && key !== null) this.cache.set(path, { key, version: verified });
@@ -288,6 +315,7 @@ export class Cloud implements Store {
       return snapshot;
     } catch (error) {
       this.cache.clear();
+      this.endApply();
       throw error;
     }
   }
@@ -302,7 +330,7 @@ export class Cloud implements Store {
     return matches[0];
   }
 
-  private async locate(path: string, signal: AbortSignal, create = false):
+  private async locate(path: string, signal: AbortSignal, create = false, staged?: Entry):
     Promise<{ parent: number; name: string; entry: Entry | undefined } | null> {
     validatePath(path);
     if (excluded(path) || this.omit(path)) throw new ApiError("Excluded sync path.");
@@ -324,19 +352,42 @@ export class Cloud implements Store {
       parent = entry.folderid!;
     }
     if (visited.has(parent)) throw new ApiError("Repeated pCloud folder identity.");
-    const entry = this.find(await this.list(parent, signal), name);
+    const entries = await this.list(parent, signal);
+    if (staged) {
+      const current = this.find(entries, staged.name);
+      if (!current || !equalEntry(staged, current)) throw new ApiError("Staged pCloud upload changed.");
+    }
+    const entry = this.find(entries, name);
     if (entry?.isfolder) throw new ApiError("pCloud folder blocks a sync file.");
     return { parent, name, entry };
   }
 
-  async read(path: string, signal: AbortSignal): Promise<Uint8Array | null> {
-    const target = await this.locate(path, signal);
-    return target?.entry ? this.download(target.entry, signal) : null;
+  async read(path: string, signal: AbortSignal, preliminary = false): Promise<Uint8Array | null> {
+    checkSignal(signal);
+    const entry = this.applying && preliminary ? this.scanned.get(path) : (await this.locate(path, signal))?.entry;
+    if (!entry) return null;
+    if (!this.applying) return this.download(entry, signal);
+    const key = cacheKey(entry);
+    const saved = this.recent.get(path);
+    if (saved && saved.key === key) return saved.data.slice();
+    const data = await this.download(entry, signal);
+    this.remember(path, key, data);
+    return data;
   }
 
-  private async recheck(path: string, expected: Version | undefined, signal: AbortSignal, create = false) {
-    const target = await this.locate(path, signal, create);
+  private async recheck(path: string, expected: Version | undefined, signal: AbortSignal, create = false, staged?: Entry) {
+    const target = await this.locate(path, signal, create, staged);
     const entry = target?.entry;
+    const cached = this.applying && this.cache.get(path);
+    if (cached && entry && expected) {
+      const key = cacheKey(entry);
+      if (key !== null) {
+        if (cached.key !== key || !same(cached.version, expected)) {
+          throw new ApiError("pCloud target changed since planning.");
+        }
+        return target;
+      }
+    }
     const actual = entry ? await version(await this.download(entry, signal), mtime(entry)) : undefined;
     if (!same(actual, expected)) throw new ApiError("pCloud target changed since planning.");
     return target;
@@ -360,18 +411,22 @@ export class Cloud implements Store {
     const staged = uploaded.metadata[0];
     verifyEntry(staged, target.parent);
     if (staged.name !== stage || staged.isfolder) throw new ApiError("Unexpected staged pCloud file.");
-    const intended = await version(data, null);
-    if (!same(await version(await this.download(staged, signal), null), intended)) {
+    const fast = this.applying && cacheKey(staged) !== null;
+    const intended = fast ? undefined : await version(data, null);
+    if (staged.size !== data.byteLength ||
+        (intended && !same(await version(await this.download(staged, signal), null), intended))) {
       throw new ApiError("Staged pCloud upload failed verification.");
     }
-    const current = await this.recheck(path, expected, signal);
+    const current = await this.recheck(path, expected, signal, false, fast ? staged : undefined);
     if (!current || current.parent !== target.parent) throw new ApiError("pCloud target folder changed.");
     try {
       const { metadata } = await this.call<Metadata>("renamefile", {
         fileid: String(staged.fileid), tofolderid: String(target.parent), toname: target.name,
       }, signal);
       if (!metadata || metadata.fileid !== staged.fileid || metadata.name !== target.name ||
-          metadata.parentfolderid !== target.parent ||
+          metadata.parentfolderid !== target.parent || metadata.isfolder || metadata.isdeleted ||
+          (metadata.size !== undefined && metadata.size !== staged.size) ||
+          (fast && metadata.hash !== undefined && metadata.hash !== staged.hash) ||
           (metadata.deletedfileid == null ? undefined : String(metadata.deletedfileid)) !==
             (current.entry ? String(current.entry.fileid) : undefined)) {
         throw new ApiError("Unexpected pCloud atomic replacement result. Replan before retrying.");
@@ -381,15 +436,23 @@ export class Cloud implements Store {
       if (!entry || entry.fileid !== staged.fileid || entry.parentfolderid !== target.parent) {
         throw new ApiError("pCloud replacement identity changed. Replan before retrying.");
       }
+      if (fast && cacheKey(entry) !== null) {
+        if (entry.hash !== staged.hash || entry.size !== staged.size) {
+          throw new ApiError("pCloud replacement failed verification.");
+        }
+        checkSignal(signal);
+        // The provider hash links the two names but cannot attest to our SHA-256.
+        this.cache.delete(path);
+        return "verified";
+      }
       const actual = await version(await this.download(entry, signal), mtime(entry));
-      if (!same(actual, intended)) throw new ApiError("pCloud replacement failed verification.");
+      if (!same(actual, intended ?? await version(data, null))) throw new ApiError("pCloud replacement failed verification.");
       checkSignal(signal);
       const key = cacheKey(entry);
       if (key !== null) this.cache.set(path, { key, version: actual });
       else this.cache.delete(path);
     } catch (error) {
-      // A timeout can leave the commit outcome unknown. Successful overwrites
-      // retain their scan order so the persisted cache stays stable.
+      // A timeout can leave the commit outcome unknown.
       this.cache.delete(path);
       throw error;
     }
