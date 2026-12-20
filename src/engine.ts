@@ -97,7 +97,8 @@ export class Engine {
     private readonly limits: Limits;
 
     constructor(private readonly local: Store, private readonly remote: Store, private readonly archive: Archive,
-        limits: Limits = defaultLimits, private readonly onScanned?: (signal: AbortSignal, steps: readonly Step[]) => Promise<void>) {
+        limits: Limits = defaultLimits, private readonly onScanned?: (signal: AbortSignal, steps: readonly Step[]) => Promise<void>,
+        private readonly onApplied?: (signal: AbortSignal) => Promise<void>) {
         this.limits = safeLimits(limits);
     }
 
@@ -177,17 +178,23 @@ export class Engine {
         }
     }
 
-    private async execute(step: Step, baseline: Snapshot, signal: AbortSignal): Promise<void> {
-        const { path, local, remote, action, reason } = step;
-        // The fresh scans already established that skipped paths agree.
-        if (action === "skip") {
-            if (same(local, baseline.get(path))) return;
+    // No files change here. If the checkpoint fails, the next scan can establish agreement again.
+    private async checkpointMatches(matches: Step[], baseline: Snapshot, signal: AbortSignal): Promise<void> {
+        const changed = matches.filter(step => !same(step.local, baseline.get(step.path)));
+        if (!changed.length) return;
+        for (const { path, local } of changed) {
             if (local) baseline.set(path, local);
             else baseline.delete(path);
-            await this.archive.save(baseline, path);
-            await this.archive.record({ path, time: Date.now(), reason, outcome: action });
-            return;
         }
+        checkSignal(signal);
+        await this.archive.save(baseline, changed.length === 1 ? changed[0].path : undefined);
+        const first = changed[0];
+        const reason = changed.length === 1 ? first.reason : `Both sides agree on ${changed.length} paths`;
+        await this.archive.record({ path: first.path, time: Date.now(), reason, outcome: "skip" });
+    }
+
+    private async execute(step: Step, baseline: Snapshot, signal: AbortSignal): Promise<void> {
+        const { path, local, remote, action, reason } = step;
         let backup: string | undefined;
         let result: Version | undefined;
         try {
@@ -203,17 +210,20 @@ export class Engine {
             const sourceData = targetLocal ? remoteData : localData;
             if (targetData && sourceData) target.preflightWrite?.(path, targetData, sourceData, signal);
             if (targetData) backup = await this.archive.backup(path, targetData, reason);
-            await this.checked(source, path, sourceVersion, signal);
+            // New downloads already read the source last, with no backup or other
+            // asynchronous operation between that check and the local write.
+            if (action !== "download" || targetData) await this.checked(source, path, sourceVersion, signal);
             if (!targetLocal) this.local.checkEdits?.(path, localData);
+            let verification;
             if (action === "upload" || action === "download") {
                 if (!sourceData || !sourceVersion) throw new SafeError("The planned source no longer exists.");
-                await target.write(path, sourceData, targetVersion, signal);
+                verification = await target.write(path, sourceData, targetVersion, signal);
                 result = sourceVersion;
             } else {
                 if (!targetVersion) throw new SafeError("The planned deletion target no longer exists.");
-                await target.remove(path, targetVersion, signal);
+                verification = await target.remove(path, targetVersion, signal);
             }
-            await this.checked(target, path, result, signal);
+            if (verification !== "verified") await this.checked(target, path, result, signal);
             await this.checked(source, path, result, signal);
         } catch (failure) {
             const outcome = failure instanceof DeferredEdit ? "deferred" : "failed";
@@ -239,31 +249,52 @@ export class Engine {
         running.add(this.archive.scope);
         this.previews.delete(plan);
         try {
+            checkSignal(signal);
+            // The private preview can authorize housekeeping alone. Any action or
+            // baseline change still requires a fresh scan of both sides.
+            if (preview.plan.steps.every(step => step.action === "skip" && same(step.local, preview.baseline.get(step.path)))) {
+                await this.archive.prune(retentionDays);
+                checkSignal(signal);
+                const total = preview.plan.steps.length;
+                progress({ done: total, total, path: "" });
+                return 0;
+            }
             const fresh = await this.createPlan(preview.preferLocal, signal);
             if (JSON.stringify(fresh.plan) !== JSON.stringify(preview.plan)
                 || JSON.stringify([...fresh.baseline].sort()) !== JSON.stringify([...preview.baseline].sort())) {
                 throw new SafeError("The vault or pCloud changed after planning. Generate a new preview.");
             }
             const steps = selectedSteps(fresh.plan, selection);
+            const matches = steps.filter(step => step.action === "skip");
+            const mutations = steps.filter(step => step.action !== "skip");
             // Independent changes are completed before any selected conflicts.
-            steps.sort((a, b) => Number(a.conflict) - Number(b.conflict));
+            mutations.sort((a, b) => Number(a.conflict) - Number(b.conflict));
             await this.archive.prune(retentionDays);
-            const baseline = new Map(fresh.baseline);
+            const baseline = fresh.baseline;
             const total = steps.length;
-            let done = 0;
+            if (matches.length) {
+                checkSignal(signal);
+                progress({ done: 0, total, path: matches[0].path });
+                await this.checkpointMatches(matches, baseline, signal);
+            }
+            let done = matches.length;
             let deferred = 0;
-            for (const step of steps) {
+            let remoteChanged = false;
+            for (const step of mutations) {
                 checkSignal(signal);
                 progress({ done, total, path: step.path });
                 checkSignal(signal);
                 try {
                     await this.execute(step, baseline, signal);
+                    if (step.action === "upload" || step.action === "delete-remote") remoteChanged = true;
                 } catch (error) {
                     if (!(error instanceof DeferredEdit)) throw error;
                     deferred++;
                 }
                 done++;
             }
+            checkSignal(signal);
+            if (remoteChanged) await this.onApplied?.(signal);
             checkSignal(signal);
             progress({ done, total, path: "" });
             return deferred;

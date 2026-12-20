@@ -294,8 +294,8 @@ test("restored scans detect same-size edits made while the app was closed", asyn
     const local = new Local(app, undefined, maps.local);
     const cloud = new Cloud({region: "EU", account: "1", token: "mock-token"},
       {id: rootId, path: "/selected"}, undefined, undefined, maps.remote);
-    const engine = new Engine(local, cloud, new Archive(app, scope), undefined,
-      scanSignal => saveScans(app, maps, scanSignal));
+    const persist = scanSignal => saveScans(app, maps, scanSignal);
+    const engine = new Engine(local, cloud, new Archive(app, scope), undefined, persist, persist);
     return {engine, maps};
   }
   await fs.mkdir(join(root, ".obsidian"));
@@ -315,4 +315,10 @@ test("restored scans detect same-size edits made while the app was closed", asyn
   await restarted.engine.apply(plan, true, 30, signal, () => {});
   assert.equal(text(provider.child(rootId, "device.md").data), "new");
   assert.equal(await fs.readFile(join(root, "remote.md"), "utf8"), "new");
+  const again = await start();
+  const requests = t.mock.method(global, "fetch");
+  const clean = await again.engine.preview(false, signal);
+  assert.ok(clean.steps.every(step => step.action === "skip"));
+  await again.engine.apply(clean, false, 30, signal, () => {});
+  assert.deepEqual(requests.mock.calls.map(c => new URL(c.arguments[0]).pathname), ["/listfolder"]);
 });

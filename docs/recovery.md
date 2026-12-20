@@ -14,7 +14,7 @@ Backups are ordinary, unencrypted local files. Loss of the device, the vault con
 
 ## Checkpoint compatibility
 
-A sync run starts by writing a full checkpoint on the first baseline change. At 256 files or more it can then write a cumulative record of up to 128 changed paths, including deletions. Each record references one retained full checkpoint. Both are required to reconstruct the latest state. ClearSync verifies the base and the changes before using them. Missing referenced data or failed verification stops the sync.
+The first baseline is stored as a full checkpoint. At 256 files or more, single-path commits can reuse a verified full checkpoint from an earlier run, including after a restart. Each cumulative record covers up to 128 changed paths, including deletions. The next commit beyond that limit writes a new full checkpoint. A group of newly matching paths can also establish a new full checkpoint. Each record references one retained full checkpoint. Both are required to reconstruct the latest state. ClearSync verifies the base and the changes before using them. Missing referenced data or failed verification stops the sync.
 
 The current build reads older full checkpoints. Older builds cannot read a format 2 change record. Before upgrading, save independent copies of both trees and the entire configuration directory. If you need to revert, follow the [rollback procedure](release.md#rollback) with a compatible snapshot. Never delete just the newest record.
 

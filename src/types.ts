@@ -14,9 +14,10 @@ export interface Store {
  recover?(signal: AbortSignal): Promise<void>;
  scan(signal: AbortSignal): Promise<Snapshot>;
  read(path: string, signal: AbortSignal): Promise<Uint8Array | null>;
- // recheck expected (undefined = absent) immediately before commit, stage + verify
- write(path: string, data: Uint8Array, expected: Version | undefined, signal: AbortSignal): Promise<void>;
- remove(path: string, expected: Version, signal: AbortSignal): Promise<void>;
+ // Recheck expected (undefined = absent) immediately before commit.
+ // Return "verified" only after independently verifying the final path and contents.
+ write(path: string, data: Uint8Array, expected: Version | undefined, signal: AbortSignal): Promise<void | "verified">;
+ remove(path: string, expected: Version, signal: AbortSignal): Promise<void | "verified">;
 }
 export interface HistoryEntry { path: string; time: number; reason: string; outcome: string; backup?: string }
 export interface Progress { done: number; total: number; path: string }

@@ -127,14 +127,19 @@ test("nested folder picker, recursive hashing and untrusted content host rejecti
 test("staged upload verifies content, rechecks before atomic rename and supports deletion", async t => {
   const oldFetch = global.fetch;
   t.after(() => { global.fetch = oldFetch; });
-  const cloud = new Cloud(session, { id: 0, path: "/" });
+  const cache = new Map();
+  const cloud = new Cloud(session, { id: 0, path: "/" }, undefined, undefined, cache);
   const files = new Map();
+  let listings = 0;
+  let downloads = 0;
+  let afterRename;
   let nextId = 10;
   let renames = 0;
   let corrupt = false;
   global.fetch = async (href, options) => {
     const url = new URL(href);
     if (url.hostname === "c42.pcloud.com") {
+      downloads++;
       const file = files.get(Number(url.pathname.slice(1)));
       return new Response(file.data);
     }
@@ -142,6 +147,7 @@ test("staged upload verifies content, rechecks before atomic rename and supports
     const fileid = Number(body.get("fileid"));
     const file = files.get(fileid);
     if (url.pathname === "/listfolder") {
+      listings++;
       return json({ metadata: { folderid: 0, isfolder: true, contents: [...files.values()].map(f => f.metadata) } });
     }
     if (url.pathname === "/getfilelink") return json({ hosts: ["c42.pcloud.com"], path: "/" + fileid });
@@ -152,7 +158,8 @@ test("staged upload verifies content, rechecks before atomic rename and supports
       const name = body.get("file").name;
       assert.match(name, /^\.clearsync-stage-/);
       assert.equal(body.get("nopartial"), "1");
-      const metadata = { fileid: nextId++, parentfolderid: 0, name, isfolder: false, size: data.length };
+      const metadata = { fileid: nextId++, parentfolderid: 0, name, isfolder: false, size: data.length,
+        modified: "Tue, 01 Dec 2026 12:00:00 +0000", hash: 19 };
       files.set(metadata.fileid, { data, metadata });
       return json({ metadata: [metadata] });
     }
@@ -162,7 +169,9 @@ test("staged upload verifies content, rechecks before atomic rename and supports
       const old = [...files.values()].find(f => f.metadata.name === name);
       if (old) files.delete(old.metadata.fileid);
       file.metadata.name = name;
-      return json({ metadata: { ...file.metadata, deletedfileid: old && String(old.metadata.fileid) } });
+      const response = json({ metadata: { ...file.metadata, deletedfileid: old && String(old.metadata.fileid) } });
+      afterRename?.(file);
+      return response;
     }
     if (url.pathname === "/deletefile") {
       files.delete(fileid);
@@ -172,21 +181,48 @@ test("staged upload verifies content, rechecks before atomic rename and supports
   };
   const first = Uint8Array.of(1, 2, 3);
   const second = Uint8Array.of(4, 5, 6);
-  await cloud.write("note.md", first, undefined, signal());
+  assert.equal(await cloud.write("note.md", first, undefined, signal()), "verified");
+  assert.equal(listings, 3); // stage lookup, pre-rename recheck and installed path
+  assert.equal(downloads, 2);
   const expected = (await cloud.scan(signal())).get("note.md");
+  assert.equal(cloud.cacheHits, 1);
+  assert.equal(downloads, 2);
   await assert.rejects(cloud.write("note.md", second, undefined, signal()), /changed since planning/);
   corrupt = true;
   await assert.rejects(cloud.write("note.md", second, expected, signal()), /verification/);
   assert.equal(renames, 1);
   assert.deepEqual(await cloud.read("note.md", signal()), first);
   corrupt = false;
-  await cloud.write("note.md", second, expected, signal());
+  listings = downloads = 0;
+  assert.equal(await cloud.write("note.md", second, expected, signal()), "verified");
+  assert.equal(listings, 3);
+  assert.equal(downloads, 4); // both old versions, staged bytes and committed bytes
   assert.equal(renames, 2);
   assert.deepEqual(await cloud.read("note.md", signal()), second);
   await assert.rejects(cloud.remove("note.md", expected, signal()), /changed since planning/);
   const updated = (await cloud.scan(signal())).get("note.md");
-  await cloud.remove("note.md", updated, signal());
+  assert.equal(cloud.cacheHits, 1);
+  assert.notEqual(updated.hash, expected.hash);
+  assert.equal(await cloud.remove("note.md", updated, signal()), "verified");
+  assert.equal(cache.size, 0);
   assert.equal(await cloud.read("note.md", signal()), null);
+
+  // The rename acknowledged the staged ID, but another writer installed identical bytes under a new ID.
+  afterRename = file => {
+    files.delete(file.metadata.fileid);
+    file.metadata.fileid = nextId++;
+    files.set(file.metadata.fileid, file);
+  };
+  await assert.rejects(cloud.write("note.md", first, undefined, signal()), /identity changed/);
+  assert.equal(cache.size, 0);
+  await cloud.scan(signal());
+  assert.equal(cloud.cacheHits, 0);
+  afterRename = file => { file.data[0] ^= 255; };
+  await assert.rejects(cloud.write("note.md", second, expected, signal()), /verification/);
+  assert.equal(cache.size, 0);
+  afterRename = file => { delete file.metadata.hash; };
+  assert.equal(await cloud.write("other.md", first, undefined, signal()), "verified");
+  assert.equal(cache.size, 0);
 });
 
 test("cancelled authorization rejects late regional responses and a fresh attempt uses a new ID", async t => {
@@ -644,4 +680,41 @@ test("folder creation uses only the current parent, rejects collisions and verif
     metadata = {...child, ...bad};
     await assert.rejects(cloud.createFolder(child.name, signal()));
   }
+});
+
+test("dense scans revalidate the entire tree before caching any download", async t => {
+  const entries = Array.from({length:16}, (_, i) => ({
+    name: i + ".md", fileid:i + 1, parentfolderid:7, isfolder:false,
+    modified:"Tue, 01 Dec 2026 12:00:00 +0000", hash:i, size:1,
+  }));
+  const cache = new Map();
+  const cloud = new Cloud(session, { id:7, path:"/" }, undefined, undefined, cache);
+  let lists = 0, calls = 0, change;
+  t.mock.method(global, "fetch", async (href, {body}) => {
+    calls++;
+    const url = new URL(href);
+    if (url.pathname === "/listfolder") {
+      assert.equal(body.get("recursive"), "1");
+      const contents = entries.map(e => ({...e}));
+      if (++lists % 2 === 0 && change) change(contents);
+      return json({metadata:{folderid:7,isfolder:true,contents:contents.reverse()}});
+    }
+    if (url.pathname === "/getfilelink") return json({hosts:["c12.pcloud.com"],path:"/data"});
+    assert.equal(url.hostname, "c12.pcloud.com");
+    return new Response(Uint8Array.of(1));
+  });
+  for (change of [items => items.pop(), items => { items[0].hash++; },
+    items => { items[1].fileid = 20; }, items => { items[2].name = "renamed.md"; }]) {
+    await assert.rejects(cloud.scan(signal()), /changed during download/);
+    assert.equal(cache.size, 0);
+  }
+  change = undefined;
+  calls = 0;
+  assert.equal((await cloud.scan(signal())).size, 16);
+  assert.equal(calls, 34);
+  const order = [...cache.keys()];
+  entries.reverse();
+  await cloud.scan(signal());
+  assert.equal(calls, 35);
+  assert.deepEqual([...cache.keys()], order);
 });

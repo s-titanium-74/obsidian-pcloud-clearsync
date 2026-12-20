@@ -1,5 +1,7 @@
 # Large vault simulation
 
+See [the latest comparison](sync-io.md) for request, time and write counts. Historical measurements below describe their respective builds.
+
 Run `npm ci` first. Each command uses a fresh process and a temporary vault.
 
 ```sh
