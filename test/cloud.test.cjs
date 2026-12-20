@@ -612,3 +612,36 @@ test("revoked grants and transport errors keep credentials out of error messages
     assert.equal(options.cache, "no-store");
   }
 });
+
+test("folder creation uses only the current parent, rejects collisions and verifies the returned child", async t => {
+  const oldFetch = global.fetch;
+  t.after(() => { global.fetch = oldFetch; });
+  const cloud = new Cloud(session, { id: 123, path: "/Nested" });
+  const child = { isfolder: true, name: "日記", parentfolderid: 123, folderid: 124 };
+  let contents = [], metadata = child;
+  const calls = [];
+  global.fetch = async (href, {body}) => {
+    const method = new URL(href).pathname;
+    calls.push(method);
+    assert.equal(body.get("folderid"), "123");
+    if (method === "/listfolder") return json({metadata: {folderid:123, isfolder:true, contents}});
+    assert.equal(method, "/createfolder");
+    assert.equal(body.get("name"), child.name);
+    return json({metadata});
+  };
+  for (const name of ["", "/", "..", ".hidden", "parent/child", "name ", "x\\y", "CON"]) {
+    await assert.rejects(cloud.createFolder(name, signal()));
+  }
+  await assert.rejects(cloud.createFolder(child.name, AbortSignal.abort()));
+  assert.deepEqual(calls, []);
+  contents = [child];
+  await assert.rejects(cloud.createFolder(child.name, signal()), /already in use/);
+  assert.deepEqual(calls, ["/listfolder"]);
+  contents = [];
+  assert.deepEqual(await cloud.createFolder(child.name, signal()), {id:124, path:"/Nested/日記"});
+  assert.deepEqual(calls.slice(1), ["/listfolder", "/createfolder"]);
+  for (const bad of [{name:"Other"}, {folderid:123}, {parentfolderid:999}, {isdeleted:true}]) {
+    metadata = {...child, ...bad};
+    await assert.rejects(cloud.createFolder(child.name, signal()));
+  }
+});

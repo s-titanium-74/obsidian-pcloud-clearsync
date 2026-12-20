@@ -12,10 +12,16 @@ Use a new, disposable vault on Obsidian 1.11.5 or later. Windows coverage is par
 
 For updates, disable the plugin, replace all three files together and enable it again. To uninstall, disconnect, revoke access and disable the plugin before removing its folder. Backup files and history in the separate configuration subdirectory remain until removed manually.
 
+## Choose a sync folder
+
+Open **Settings → ClearSync for pCloud → Sync folder → Choose**. The picker’s `/` represents the app folder in pCloud Drive. Only its descendants appear. If the list is empty, use **New folder**, enter a single name and select **Create**. This creates the folder immediately and opens it. **Use this folder** saves the selection. Closing the picker keeps the old selection and leaves any new folder in pCloud.
+
+The whole vault participates in the next sync. Changing the folder does not move existing files. Each folder ID has its own history. For a new destination, pause automatic triggers and select **Manual review** before switching. Avoid alternating between a folder and its descendant because their contents overlap. The displayed account path uses the configured app folder name and the path at selection time. If a folder has been renamed, reopen the picker to check the current path.
+
 ## Build from source
 
 Use Node.js 24 and npm in the repository root. Run `npm ci` then `npm run check`. The three installation files are in `dist/`. An unconfigured build allows local checks but disables Connect.
 
-For a configured build set the environment variable `PCLOUD_APP_KEY` to the **public client ID** before running `npm run build`. Never supply a secret or token. Changing the key requires reauthorization and introduces a separate sync history. Keep the original build if you need its recovery history. The test app may only see its app folder.
+For a configured build set the environment variable `PCLOUD_APP_KEY` to the **public client ID** before running `npm run build`. Set `PCLOUD_APP_FOLDER_NAME` to the matching directory name inside pCloud Drive’s Applications folder. This display hint does not grant access or change API paths. When omitted the UI shows a placeholder. Never supply a secret or token. Changing the key requires reauthorization and introduces a separate sync history. Keep the original build if you need its recovery history. The test app may only see its app folder.
 
 To create a ZIP and SHA-256 checksum run `npm run package` with Python 3 available as `python3` and the public key configured. Use a clean checkout for traceability. Follow the [release and rollback checklist](release.md) for tagged builds. The test client ID is reserved for local testing.

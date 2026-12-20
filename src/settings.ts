@@ -2,8 +2,13 @@ import { App, Modal, PluginSettingTab, Setting } from "obsidian";
 import type ClearSyncPlugin from "./main";
 import { Cloud } from "./cloud";
 import { safeMessage } from "./errors";
-import { APP_KEY } from "./key";
+import { APP_KEY, APP_FOLDER_NAME } from "./key";
 import type { Mode, Policy, Root, Session } from "./types";
+
+function accountPath(path: string): string {
+  const base = "/Applications/" + (APP_FOLDER_NAME || "<app folder>");
+  return base + (path === "/" ? "" : path);
+}
 
 export function pickRoot(app: App, session: Session, signal: AbortSignal): Promise<Root | undefined> {
   return new Promise(resolve => {
@@ -12,6 +17,51 @@ export function pickRoot(app: App, session: Session, signal: AbortSignal): Promi
     let selected: Root | undefined;
     const close = () => picker.close();
     class Picker extends Modal {
+      private page = 0;
+
+      private active(page: number) {
+        return !lifetime.signal.aborted && this.page === page;
+      }
+
+      private newFolder(parent: Root) {
+        const page = ++this.page;
+        const el = this.contentEl;
+        el.empty();
+        this.setTitle("New pCloud folder");
+        el.createEl("p", { text: "Create a subfolder in " + accountPath(parent.path) });
+        el.createEl("p", { text: "Creating a folder changes pCloud immediately. Closing this window leaves the folder in place and keeps your current sync settings." });
+        const input = el.createEl("input", { type: "text", placeholder: "Folder name" });
+        input.setAttribute("aria-label", "Folder name");
+        const status = el.createEl("p");
+        status.setAttribute("aria-live", "polite");
+        const actions = new Setting(el);
+        const submit = async () => {
+          if (!this.active(page) || input.disabled || !input.value.trim()) return;
+          input.disabled = true;
+          actions.setDisabled(true);
+          status.setText("Creating folder…");
+          try {
+            const child = await new Cloud(session, parent).createFolder(input.value, lifetime.signal);
+            if (!this.active(page)) return;
+            stack.push(child);
+            await this.list();
+          } catch (error) {
+            if (!this.active(page)) return;
+            status.setText(safeMessage(error));
+            input.disabled = false;
+            actions.setDisabled(false);
+            input.focus();
+          }
+        };
+        actions.addButton(b => b.setButtonText("Back").onClick(() => {
+          if (this.active(page) && !input.disabled) void this.list();
+        })).addButton(b => {
+          b.setCta().setButtonText("Create").setDisabled(true).onClick(submit);
+          input.oninput = () => b.setDisabled(input.disabled || !input.value.trim());
+        });
+        input.focus();
+      }
+
       onOpen() {
         signal.addEventListener("abort", close, { once: true });
         if (signal.aborted) this.close();
@@ -25,6 +75,7 @@ export function pickRoot(app: App, session: Session, signal: AbortSignal): Promi
       }
 
       async list() {
+        const page = ++this.page;
         let current = stack[stack.length - 1];
         const el = this.contentEl;
         el.empty();
@@ -37,29 +88,46 @@ export function pickRoot(app: App, session: Session, signal: AbortSignal): Promi
             children = await new Cloud(session, current).folders(lifetime.signal);
           } else {
             const discovered = await Cloud.discover(session, lifetime.signal);
-            if (lifetime.signal.aborted) return;
+            if (!this.active(page)) return;
             current = discovered.root;
             stack.push(current);
             location.setText(current.path + " (ID " + current.id + ")");
             children = discovered.children;
           }
-        } catch (error) { state.setText(safeMessage(error)); }
-        if (lifetime.signal.aborted) return;
+        } catch (error) {
+          if (!this.active(page)) return;
+          state.setText(safeMessage(error));
+          new Setting(el).addButton(b => b.setButtonText("Retry").onClick(() => {
+            if (this.active(page)) void this.list();
+          }));
+        }
+        if (!this.active(page)) return;
         if (stack.length > 1) {
           new Setting(el).addButton(b => b.setButtonText("Up").onClick(() => {
+            if (!this.active(page)) return;
             stack.pop();
             void this.list();
           }));
         }
         if (!children) return;
-        state.setText("Sync this entire vault with the selected folder. Use a disposable test folder.");
-        new Setting(el).addButton(b => b.setCta().setButtonText("Use this folder").onClick(() => {
+        state.setText("Only the pCloud app folder (/) and its subfolders are accessible.");
+        el.createEl("p", { text: "In pCloud Drive: " + accountPath(current.path) });
+        if (!children.length) el.createEl("p", { text: "No subfolders here. Create one or choose this folder." });
+        new Setting(el).addButton(b => b.setButtonText("New folder").onClick(() => {
+          if (this.active(page)) this.newFolder(current);
+        }));
+        el.createEl("p", { text: "The entire vault will sync with the selected location. Choose a disposable test folder." });
+        new Setting(el).addButton(b => b.setButtonText("Cancel").onClick(() => {
+          if (this.active(page)) this.close();
+        })).addButton(b => b.setCta().setButtonText("Use this folder").onClick(() => {
+          if (!this.active(page)) return;
           selected = current;
           this.close();
         }));
         for (const child of children.sort((a, b) => a.path.localeCompare(b.path))) {
           new Setting(el).setName(child.path.slice(child.path.lastIndexOf("/") + 1))
             .addButton(b => b.setButtonText("Open").onClick(() => {
+              if (!this.active(page)) return;
               stack.push(child);
               void this.list();
             }));
@@ -121,8 +189,8 @@ export class ClearSyncSettingTab extends PluginSettingTab {
       .addButton(b => b.setButtonText("Disconnect").onClick(() => plugin.disconnect()));
     if (connected) {
       new Setting(el).setName("Sync folder").setDesc(root
-        ? root.path + " (ID " + root.id + "). Sync follows the folder ID."
-        : "Choose an existing pCloud folder.")
+        ? "In pCloud Drive: " + accountPath(root.path) + " (ID " + root.id + "). Sync follows the folder ID."
+        : "Choose or create a folder under " + accountPath("/") + ".")
         .addButton(b => b.setButtonText("Choose").onClick(() => plugin.choose()));
     }
 
