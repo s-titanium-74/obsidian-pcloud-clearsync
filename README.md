@@ -1,8 +1,10 @@
 # ClearSync for pCloud
 
-ClearSync is an experimental bidirectional sync plugin for Obsidian. It previews changes between a vault and a pCloud folder, records decisions and makes local recovery copies before replacement or deletion.
+Sync Obsidian notes and attachments between your vault and a dedicated pCloud folder. Review every change or let independent changes sync while you decide how to handle conflicts. Compare text changes, choose which version to keep and restore earlier versions from local backups.
 
-**Use only disposable test vaults and test accounts.** Windows testing is partial. Android verification, provider polling guarantees and production permissions are pending. Sync is disabled on iOS. No public release is available. The minimum target is Obsidian 1.11.5. Community-directory submission is outside this preview.
+> **Experimental preview.** Use a disposable vault and test account. There is no public release yet. Windows testing is partial, Android verification is pending and sync is disabled on iOS. Production permissions and the pCloud sign-in flow still need [verification](docs/verification.md).
+
+**Requirements** · Obsidian 1.11.5 or later, a pCloud account and a [configured test build](docs/manual-install.md). The interface is in English.
 
 ## Personal use across devices
 
@@ -10,41 +12,59 @@ ClearSync is designed for one person syncing one device at a time. **Wait for sy
 
 If another device or app saves a file after ClearSync’s final check but before a replacement or deletion, that edit can be lost without a conflict prompt. The recovery copy contains only the earlier version. This can also happen when another app saves a local file while ClearSync is deleting it. See [known limitation #62](https://github.com/s-titanium-74/obsidian-pcloud-clearsync/issues/62).
 
-## Try the preview
+## Try your first sync
 
-1. Follow the [installation guide](docs/manual-install.md) to install a configured build. A source build without a public app key cannot connect.
-2. Open **Settings → ClearSync for pCloud → Connect**. Review the browser consent screen, approve access and return to Obsidian.
-3. Select **Choose** and open a disposable folder or select **New folder**. The picker shows the location in pCloud Drive under `/Applications/<app folder>`. Creating a folder changes pCloud immediately. Check the path and ID before selecting **Use this folder**. The whole eligible vault participates. Switching folders keeps the previous folder's history separate.
-4. Select an [application mode](docs/modes.md) before running **ClearSync for pCloud: Sync**. New setups apply non-conflicting changes immediately, including deletions. Existing settings retain manual review. Choose **Manual review** to preview everything before applying. Optional automatic triggers start disabled. Closing a review leaves completed changes in place.
-5. Check the desktop status bar, mobile ribbon or **Show status** command for [pending changes](docs/modes.md#status-and-settings). Click a review notice or the desktop status bar to inspect a fresh plan before applying anything. Remote changes are detected on the next scan. For timing diagnostics, enable [Debug mode](docs/modes.md#debug-mode) under **Advanced**.
-6. Check **History and recovery**. View small text backups or restore a separate copy. Disconnect clears local credentials. Revoke access separately in pCloud.
+1. [Install the test plugin](docs/manual-install.md) and enable it. A source build needs a public pCloud app key to connect.
+2. Open **Settings → ClearSync for pCloud → Connect**. Check that pCloud grants access only to the dedicated app folder. Approve in your browser and return to Obsidian.
+3. Under **Sync folder**, select **Choose**. The picker’s `/` means `/Applications/<app folder>` in pCloud Drive. If it is empty, **New folder** lets you create a folder immediately. Check the displayed path and select **Use this folder**.
+4. Set **Application mode** to **Manual review** for your first test. New installations default to **Automatic non-conflicts**, which can apply changes, including deletions, as soon as you run a sync.
+5. Run **ClearSync for pCloud: Sync**. Check the proposed uploads, downloads and deletions. Use **Compare text** for small Markdown or text files, then choose a version or defer a decision. Select **Apply plan** when ready.
 
-![A conflicting note with local and pCloud edits highlighted](docs/review.png)
+![ClearSync review showing conflicting edits to a sample note on the device and pCloud](docs/review.png)
 
-The plugin rendered this example with synthetic notes in a minimal browser host. Appearance varies by Obsidian theme.
+*Example rendered with synthetic notes. Appearance varies by theme.*
 
-## What sync does
+## Choose how to sync
 
-- A first sync copies files unique to either side. Subsequent runs use content hashes and the last successful state. A deletion propagates when the survivor is unchanged. An edit takes precedence over a simultaneous deletion when resolving automatically.
-- Review conflicts individually or in bulk. Choose the device or pCloud version, compare small text files or defer. Automatic policies can prefer a side or use the newer or older modification time. Time-based policies defer ties and unknown times.
-- Hidden paths and the vault configuration directory are excluded. All other eligible files, including attachments, participate. Use a dedicated vault. Avoid symbolic links.
-- Each preview requests the selected pCloud folder tree in one call, with a per-folder fallback. Scans can [reuse verified hashes](docs/performance.md) for unchanged files across restarts. Paths and metadata are saved locally. Use **ClearSync for pCloud: Clear scan cache** to force fresh reads on the next sync. During sync, ClearSync can [verify uploads by metadata](docs/cloud.md) and read their contents on the next scan. Start with a small test tree. Failed listings and unsafe paths stop the run.
-- Large changes require extra confirmation. [Interrupted local replacements](docs/recovery.md#interrupted-local-replacements) can be recovered on plugin load, even while disconnected. Existing Markdown notes update in place, including open tabs. If a note has unsaved edits, ClearSync defers that change and continues with other files. Save the note and sync again. Backups are unencrypted local files, retained for 30 days by default with a 1 GiB limit per scope. ClearSync sends no telemetry.
+| Application mode | What happens when sync runs |
+| --- | --- |
+| Manual review | You approve the plan before files change. |
+| Automatic non-conflicts | Independent changes sync first. Conflicts wait for review. |
+| Automatic conflict policy | Choose a preferred device or pCloud copy, the newest version or the oldest. Unresolved conflicts wait for review. |
 
-See [sync rules and limits](docs/sync.md), [backup storage](docs/recovery.md), [connection and network destinations](docs/cloud.md), [device tests and troubleshooting](docs/verification.md), and [the OAuth PoC](poc/oauth/README.md).
+Policies select a whole file. Large changes always require confirmation. Closing a review leaves completed changes in place.
+
+**When sync runs** is a separate setting. Startup, foreground, file change and interval triggers start off. Click a review notice or the desktop status bar to open a fresh review. On mobile, check the ribbon or run **Show status**. Remote edits appear on the next scan. See [modes, triggers and debug notices](docs/modes.md).
+
+### What happens to your files
+
+- The entire eligible vault syncs with one folder. Hidden paths and the vault configuration directory are excluded. Avoid symbolic links. Switching folders changes which sync history applies.
+- On first sync, files found on only one side copy to the other. Different contents at the same path create a conflict. Later, deleting a file removes its unchanged counterpart. If the other copy was edited, automatic conflict resolution restores the edit. See [sync rules](docs/sync.md).
+- ClearSync defers changes to notes with unsaved edits. Before overwriting or deleting a file, it saves a verified copy on the device running sync. **History and recovery** can [restore a separate copy](docs/recovery.md). Backups default to 30 days with a 1 GiB limit per sync location. Keep independent backups.
+- ClearSync can [check uploads using pCloud metadata](docs/cloud.md) and read the uploaded bytes on the next scan. A same-size transfer error can go unnoticed during upload and appear as a remote edit later.
+
+## Performance and mobile data
+
+A scan with a complete cache and no changes can use one request. That request still downloads the folder listing, which grows with the vault. The first scan also reads uncached remote files in full.
+
+| Files | First reconciliation (requests) | Unchanged preview after restart (requests) | Listing size before compression |
+| ---: | ---: | ---: | ---: |
+| 100 | 203 | 1 | 16 KB |
+| 1,000 | 2,003 | 1 | 162 KB |
+| 10,000 | 20,003 | 1 | 1.64 MB |
+
+In a simulation with identical files on both sides, seven later changes took 58 requests at each size. The next preview took 10 requests because it read back three uploads. Listing sizes are simulated response bodies. Actual mobile data use varies with compression, file names and network overhead. See [scale results and data volumes](docs/scale.md) and the [before-and-after comparison](docs/sync-io.md).
+
+On a metered connection, start with manual checks and leave frequent interval checks off. Large vaults can exceed the [saved cache](docs/performance.md). **ClearSync for pCloud: Clear scan cache** forces fresh reads on the next scan.
 
 ## Privacy and limits
 
-You need a pCloud account. Authorization opens at `my.pcloud.com`. The plugin uses HTTPS to send files and metadata to the regional API at `api.pcloud.com` or `eapi.pcloud.com` and downloads from pCloud content servers. Check that consent limits access to the dedicated app folder. Folder selection controls which files sync within that grant.
+Authorization opens at `my.pcloud.com`. The plugin sends files and metadata over HTTPS to the regional API at `api.pcloud.com` or `eapi.pcloud.com` and downloads files from pCloud content servers. ClearSync sends no telemetry.
 
-Obsidian SecretStorage holds the access token. Other installed plugins in the vault must be trusted. Local history, paths, scan metadata and recovery copies have no additional plugin encryption. Keep debug output private. Read the [security notes](SECURITY.md) before testing.
-
-Large vaults can exceed the persistent cache. In one 10,000-file simulation, compression eliminated 4,548 repeat downloads after restart. Results vary by file names, metadata and WebView support. See the [scale results](docs/scale.md) before using metered networks.
+Obsidian SecretStorage holds the access token. Trust the other plugins installed in your vault. History, paths, scan metadata and recovery copies have no additional plugin encryption. Keep debug output private. **Disconnect** clears local credentials. Revoke access separately in pCloud. See [security notes](SECURITY.md) and [network destinations](docs/cloud.md).
 
 ## Development
 
-Use Node.js 24. Run `npm ci` and `npm run check` for TypeScript checks, the browser bundle, automated tests and OAuth PoC regressions. The production entry point is `src/main.ts`. The separate PoC remains under `poc/oauth`.
-
-Run `npm run lint` for Obsidian checks and `python3 test/package_smoke.py` for isolated packaging checks. See the [changelog](CHANGELOG.md) and [release and rollback checklist](docs/release.md).
+Use Node.js 24. Run `npm ci`, `npm run check` and `npm run lint` for the build, type checks, tests and linting. Run `python3 test/package_smoke.py` for isolated packaging checks. See the [build instructions](docs/manual-install.md#build-from-source), [OAuth proof of concept](poc/oauth/README.md), [changelog](CHANGELOG.md) and [release checklist](docs/release.md).
 
 Licensed under the [MIT License](LICENSE).
