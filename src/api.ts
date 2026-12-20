@@ -45,7 +45,7 @@ export async function post<T>(region: Region, endpoint: Endpoint,
   return request("https://" + hosts[region] + "/" + endpoint,
     { method: "POST", body: fields instanceof FormData ? fields : new URLSearchParams(fields) },
     signal, async (response) => {
-      const metadata = endpoint === "listfolder" || endpoint === "stat" || endpoint === "uploadfile";
+      const metadata = endpoint === "listfolder" || endpoint === "stat" || endpoint === "uploadfile" || endpoint === "renamefile";
       const body = metadata ? await response.text() : undefined;
       let payload: unknown;
       try {
