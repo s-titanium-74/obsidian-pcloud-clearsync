@@ -4,6 +4,12 @@ ClearSync is an experimental bidirectional sync plugin for Obsidian. It previews
 
 **Use only disposable test vaults and test accounts.** Windows testing is partial. Android verification, provider polling guarantees and production permissions are pending. Sync is disabled on iOS. No public release is available. The minimum target is Obsidian 1.11.5. Community-directory submission is outside this preview.
 
+## Personal use across devices
+
+ClearSync is designed for one person syncing one device at a time. **Wait for sync to finish before editing the same file or starting a sync on another device.** Keep other sync tools off for this vault.
+
+If another device or app saves a file after ClearSync’s final check but before a replacement or deletion, that edit can be lost without a conflict prompt. The recovery copy contains only the earlier version. This can also happen when another app saves a local file while ClearSync is deleting it. See [known limitation #62](https://github.com/s-titanium-74/obsidian-pcloud-clearsync/issues/62).
+
 ## Try the preview
 
 1. Follow the [installation guide](docs/manual-install.md) to install a configured build. A source build without a public app key cannot connect.
@@ -21,9 +27,9 @@ The plugin rendered this example with synthetic notes in a minimal browser host.
 
 - A first sync copies files unique to either side. Subsequent runs use content hashes and the last successful state. A deletion propagates when the survivor is unchanged. An edit takes precedence over a simultaneous deletion when resolving automatically.
 - Review conflicts individually or in bulk. Choose the device or pCloud version, compare small text files or defer. Automatic policies can prefer a side or use the newer or older modification time. Time-based policies defer ties and unknown times.
-- Hidden paths and the vault configuration directory are excluded. All other eligible files, including attachments, participate. Use a dedicated vault. Avoid symbolic links and concurrent syncs on multiple devices.
+- Hidden paths and the vault configuration directory are excluded. All other eligible files, including attachments, participate. Use a dedicated vault. Avoid symbolic links.
 - Each preview requests the selected pCloud folder tree in one call, with a per-folder fallback. Scans can [reuse verified hashes](docs/performance.md) for unchanged files across restarts. Paths and metadata are saved locally. Use **ClearSync for pCloud: Clear scan cache** to force fresh reads on the next sync. During sync, ClearSync can [verify uploads by metadata](docs/cloud.md) and read their contents on the next scan. Start with a small test tree. Failed listings and unsafe paths stop the run.
-- Large changes require extra confirmation. [Interrupted local replacements](docs/recovery.md#interrupted-local-replacements) can be recovered on plugin load, even while disconnected. Existing Markdown notes update in place, including open tabs. If a note has unsaved edits, ClearSync defers that change and continues with other files. Save the note and sync again. Keep other sync tools off. Backups are unencrypted local files, retained for 30 days by default with a 1 GiB limit per scope. ClearSync sends no telemetry.
+- Large changes require extra confirmation. [Interrupted local replacements](docs/recovery.md#interrupted-local-replacements) can be recovered on plugin load, even while disconnected. Existing Markdown notes update in place, including open tabs. If a note has unsaved edits, ClearSync defers that change and continues with other files. Save the note and sync again. Backups are unencrypted local files, retained for 30 days by default with a 1 GiB limit per scope. ClearSync sends no telemetry.
 
 See [sync rules and limits](docs/sync.md), [backup storage](docs/recovery.md), [connection and network destinations](docs/cloud.md), [device tests and troubleshooting](docs/verification.md), and [the OAuth PoC](poc/oauth/README.md).
 
