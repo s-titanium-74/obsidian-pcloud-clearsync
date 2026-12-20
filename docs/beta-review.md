@@ -11,7 +11,7 @@ Scope covers the source, synthetic tests and distribution workflow for [#51](htt
 
 ### Pre-beta audit (#61)
 
-- A simulated concurrent pCloud writer replaced a file between the last check and the rename request. The server accepted the overwrite before the client noticed a different deleted ID. A simulated external local save during a pending delete also disappeared. The backup contained only the earlier contents. Remote version recovery is unverified. Track both cases in [#62](https://github.com/s-titanium-74/obsidian-pcloud-clearsync/issues/62). Avoid simultaneous writers and pause other sync tools.
+- A simulated concurrent pCloud writer replaced a file between the last check and the rename request. The server accepted the overwrite before the client noticed a different deleted ID. A simulated external local save during a pending delete also disappeared. The backup contained only the earlier contents. Remote version recovery is unverified. The personal-use beta accepts both cases as a [documented limitation](../README.md#personal-use-across-devices). Revisit [#62](https://github.com/s-titanium-74/obsidian-pcloud-clearsync/issues/62) if users report lost edits or request concurrent editing support.
 - Markdown preparation now checks invalid text and unavailable notes before allocating an archive backup. Repeated deferrals in these cases leave backup usage unchanged. Tests inject saves during preparation and a short copy when storage is exhausted. Unexpected versions after restart still require manual review.
 - The automated suite covers interrupted writes, retention, storage limits, expired backups, stale plans and large-change confirmation. Device checks and production authorization remain separate release requirements.
 
