@@ -38,7 +38,8 @@ export class Archive {
     base: string;
     checksum: string;
     latest: string;
-    changes: Map<string, Version | null>;
+    // Reopen a loaded base before its first reuse. Never alias mutable caller versions.
+    entries?: Snapshot;
   }>();
 
   constructor(private app: App, readonly scope: string) {}
@@ -77,7 +78,8 @@ export class Archive {
     if (!isRecord(saved) || saved.scope !== this.scope) throw new SafeError("Sync state is damaged.");
     const result: Snapshot = new Map();
     if (saved.format === 1) {
-      await this.readBase(saved, result);
+      const checksum = await this.readBase(saved, result);
+      this.checkpoints.set(result, { base: latest, latest, checksum });
       return result;
     }
     if (saved.format !== 2 || typeof saved.base !== "string" || !STATE.test(saved.base)
@@ -89,6 +91,7 @@ export class Archive {
       throw new SafeError("Sync state integrity verification failed.");
     }
     this.applyRows(saved.changes, result, true);
+    this.checkpoints.set(result, { base, latest, checksum });
     return result;
   }
 
@@ -118,7 +121,26 @@ export class Archive {
     }
   }
 
-  // The engine changes exactly one path between saves on the same baseline.
+  // Recompute the bounded diff from the original full state. A path hint alone
+  // cannot prove there were no other edits, especially across sync runs.
+  private differences(entries: Snapshot, snapshot: Snapshot) {
+    const changes: [string, Version | null][] = [];
+    for (const [path, current] of snapshot) {
+      const old = entries.get(path);
+      if (!old || old.hash !== current.hash || old.size !== current.size || old.mtime !== current.mtime) {
+        changes.push([path, current]);
+        if (changes.length > 128) return;
+      }
+    }
+    for (const path of entries.keys()) {
+      if (!snapshot.has(path)) {
+        changes.push([path, null]);
+        if (changes.length > 128) return;
+      }
+    }
+    return changes;
+  }
+
   // Each delta independently references one full snapshot, never another delta.
   async save(snapshot: Snapshot, changedPath?: string): Promise<void> {
     const dir = await this.directory();
@@ -130,21 +152,29 @@ export class Archive {
     const previous = this.checkpoints.get(snapshot);
     this.checkpoints.delete(snapshot);
     let keep: string | undefined;
-    if (changedPath && previous && previous.latest === latest && previous.changes.size < 128
-        && snapshot.size >= 256) {
+    if (previous && previous.latest !== latest) throw new SafeError("Sync state changed. Retry with a fresh preview.");
+    if (changedPath && previous && snapshot.size >= 256) {
       if (!states.includes(previous.base)) throw new SafeError("Sync state is missing its base.");
-      previous.changes.set(changedPath, snapshot.get(changedPath) ?? null);
+      if (!previous.entries) {
+        const entries: Snapshot = new Map();
+        const checksum = await this.readBase(JSON.parse(await this.adapter.read(previous.base)), entries);
+        if (checksum !== previous.checksum) throw new SafeError("Sync state integrity verification failed.");
+        previous.entries = entries;
+      }
+    }
+    const changes = changedPath && previous?.entries && snapshot.size >= 256
+      ? this.differences(previous.entries, snapshot) : undefined;
+    if (changes && previous) {
       const base = previous.base.split("/").pop()!;
-      const changes = [...previous.changes];
       const checksum = await this.digest([base, previous.checksum, changes]);
       await this.commitJson(path, { format: 2, scope: this.scope, base, changes, checksum });
       keep = previous.base;
       this.checkpoints.set(snapshot, { ...previous, latest: path });
     } else {
-      const entries = [...snapshot];
+      const entries = [...snapshot].map(([key, value]) => [key, { ...value }] as const);
       const checksum = await this.digest(entries);
       await this.commitJson(path, { format: 1, scope: this.scope, entries, checksum });
-      this.checkpoints.set(snapshot, { base: path, checksum, latest: path, changes: new Map() });
+      this.checkpoints.set(snapshot, { base: path, checksum, latest: path, entries: new Map(entries) });
     }
     for (const old of states) if (old !== keep) await this.adapter.remove(old);
   }

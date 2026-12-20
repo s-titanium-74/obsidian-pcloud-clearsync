@@ -1,4 +1,4 @@
-// Run with: node --expose-gc scripts/scale.cjs [100|1000|10000] [mock latency in ms] [--initial]
+// Run with: node --expose-gc scripts/scale.cjs [100|1000|10000] [mock latency in ms] [--initial|--io]
 const assert = require("node:assert/strict");
 const { createHash } = require("node:crypto");
 const fs = require("node:fs/promises");
@@ -13,6 +13,7 @@ const latency = Number(process.argv[3] ?? 0);
 assert.ok([100, 1000, 10000].includes(count), "Choose 100, 1,000 or 10,000 files.");
 assert.ok(Number.isFinite(latency) && latency >= 0, "Latency must be nonnegative.");
 const initial = process.argv[4] === "--initial";
+const io = process.argv[4] === "--io";
 const filesPerFolder = 50;
 const scope = "scale:EU-1-1";
 const timestamp = new Date("2020-01-01T00:00:00Z");
@@ -48,6 +49,7 @@ function createCounters() {
   return {
     requests: 0, listRequests: 0, recursiveLists: 0, downloads: 0, downloadBytes: 0,
     uploadBytes: 0, metadataBytes: 0, remoteMutations: 0, localReads: 0, localBytes: 0,
+    fileWrites: 0, writtenBytes: 0, cacheWrites: 0, historyWrites: 0,
     archiveStateWrites: 0, archiveStateBytes: 0, peakRequests: 0, peakDownloads: 0, peakLocalReads: 0,
   };
 }
@@ -78,6 +80,9 @@ function adapter(root, measure) {
     mkdir: path => fs.mkdir(absolute(path)),
     read: path => fs.readFile(absolute(path), "utf8"),
     async write(path, data) {
+      measure.current.fileWrites++;
+      measure.current.writtenBytes += Buffer.byteLength(data);
+      if (path.includes("/history-")) measure.current.historyWrites++;
       if (/\/state-\d{12}\.json\.pending-/.test(path)) {
         measure.current.archiveStateWrites++;
         measure.current.archiveStateBytes += Buffer.byteLength(data);
@@ -98,7 +103,11 @@ function adapter(root, measure) {
         if (eligible) inFlight--;
       }
     },
-    writeBinary: (path, data) => fs.writeFile(absolute(path), new Uint8Array(data)),
+    async writeBinary(path, data) {
+      measure.current.fileWrites++;
+      measure.current.writtenBytes += data.byteLength;
+      await fs.writeFile(absolute(path), new Uint8Array(data));
+    },
     rename: (source, destination) => fs.rename(absolute(source), absolute(destination)),
     remove: path => fs.unlink(absolute(path)),
     rmdir: (path, recursive) => fs.rm(absolute(path), { recursive }),
@@ -260,6 +269,7 @@ async function main() {
     ...require("../test/vault.cjs")(adapter(temp, measure)),
     loadLocalStorage: key => deviceStorage.has(key) ? JSON.parse(deviceStorage.get(key)) : null,
     saveLocalStorage: (key, value) => {
+      measure.current.cacheWrites++;
       if (value === null) deviceStorage.delete(key);
       else deviceStorage.set(key, JSON.stringify(value));
     },
@@ -357,7 +367,8 @@ async function main() {
       const remote = new Cloud({ region: "EU", account: "1", token: "mock-token" },
         { id: cloud.root, path: "/vault" }, undefined, undefined, scans.remote);
       const archive = new Archive(app, scope);
-      lastEngine = new Engine(local, remote, archive, undefined, scanSignal => saveScans(app, scans, scanSignal));
+      const persist = scanSignal => saveScans(app, scans, scanSignal);
+      lastEngine = new Engine(local, remote, archive, undefined, persist, persist);
       return { local, remote };
     }
 
@@ -435,6 +446,43 @@ async function main() {
       const [folder, name] = path.split("/");
       cloud.file(folders.get(folder), name, data, modified);
     };
+    if (io) {
+      // Start every phase with a warm cache. Simulate a fresh app after uploads.
+      async function sync(label, direction, files) {
+        const wanted = new Map();
+        for (let i = 0; i < files; i++) {
+          const path = filePath(i);
+          const data = Buffer.from(label + "-" + i);
+          if (direction !== "download") await localEdit(path, data);
+          if (direction !== "upload") remoteEdit(path, data);
+          if (direction !== "skip") wanted.set(path, direction);
+          expected.set(path, describe(data));
+        }
+        await phase(label, async () => {
+          const detail = await preview(wanted);
+          assert.equal(await lastEngine.apply(lastPlan, true, 30, signal, () => {}), 0);
+          return detail;
+        });
+        const state = await new Archive(app, scope).snapshot();
+        assert.equal(state.size, count);
+        for (const [path, entry] of expected) {
+          const [folder, name] = path.split("/");
+          assert.equal(sha(await fs.readFile(join(temp, path))), entry.hash);
+          assert.equal(sha(cloud.child(folders.get(folder), name).data), entry.hash);
+          assert.equal(state.get(path).hash, entry.hash);
+        }
+      }
+      await sync("no changes", "skip", 0);
+      for (const size of [1, 100]) {
+        await sync("upload " + size, "upload", size);
+        app = newApp();
+        scans = undefined;
+        await phase("restart after upload " + size, () => preview(new Map()));
+        await sync("download " + size, "download", size);
+        await sync("matching edits " + size, "skip", size);
+      }
+      return;
+    }
     const path0 = filePath(0);
     const path1 = filePath(1);
     const path2 = filePath(2);

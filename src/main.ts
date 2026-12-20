@@ -397,7 +397,7 @@ export default class ClearSyncPlugin extends Plugin {
           this.debug.record(`Cache hits · device ${local.cacheHits}/${localCount} · pCloud ${cloud.cacheHits}/${remoteCount}`);
           this.debug.record("Plan · " + (summary.text || "No changes"));
         }
-      });
+      }, applySignal => saveScans(this.app, maps, applySignal));
       const tracker = this.tracker;
       const generation = tracker.begin(scope);
       let outcome: SyncOutcome = "cancelled";

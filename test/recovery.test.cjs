@@ -189,3 +189,43 @@ test("an incomplete checkpoint pair cannot silently reset the sync baseline", as
     await adapter.remove(base);
     await assert.rejects(new Archive(app, archive.scope).snapshot(), /missing its base/);
 });
+
+test("fresh sync runs reuse a verified full base and retain all cumulative changes", async t => {
+    const {app, archive, adapter} = await fixture(t);
+    const value = await version(new Uint8Array([1]), null);
+    const files = new Map(Array.from({length: 300}, (_, i) => [i + ".md", value]));
+    await archive.save(files);
+    const [dir] = (await adapter.list(".obsidian/pcloud-clearsync-archive")).folders;
+    const [base] = (await adapter.list(dir)).files;
+    for (let n = 0; n < 3; n++) {
+        const run = new Archive(app, archive.scope);
+        const current = await run.snapshot();
+        current.delete(n + ".md");
+        current.get("299.md").mtime = 100 + n;
+        await run.save(current, n + ".md");
+        const states = (await adapter.list(dir)).files.sort();
+        assert.equal(states.length, 2);
+        assert.equal(states[0], base);
+        const delta = JSON.parse(await adapter.read(states[1]));
+        assert.equal(delta.format, 2);
+        assert.equal(delta.changes.length, n + 2);
+        assert.deepEqual(await archive.snapshot(), current);
+    }
+    const loaded = await archive.snapshot();
+    const damaged = JSON.parse(await adapter.read(base));
+    damaged.entries.pop();
+    await adapter.write(base, JSON.stringify(damaged));
+    loaded.delete("11.md");
+    await assert.rejects(archive.save(loaded, "11.md"), /integrity/);
+});
+
+test("a loaded checkpoint cannot overwrite a newer generation", async t => {
+    const {archive} = await fixture(t);
+    const value = await version(new Uint8Array([1]), null);
+    await archive.save(new Map([["old.md", value]]));
+    const stale = await archive.snapshot();
+    const newer = new Map([["updated.md", value]]);
+    await archive.save(newer);
+    await assert.rejects(archive.save(stale, "old.md"), /changed/);
+    assert.deepEqual(await archive.snapshot(), newer);
+});

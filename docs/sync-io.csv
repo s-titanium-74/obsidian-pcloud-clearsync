@@ -1,0 +1,109 @@
+version,files,latencyMs,trial,phase,elapsedMs,requests,fileWrites,cacheWrites,writtenBytes,archiveStateWrites,archiveStateBytes,historyWrites,downloads,remoteMutations
+before,100,0,init100,initial reconciliation,404,302,200,1,725660,100,715550,100,100,0
+before,1000,0,init1000,initial reconciliation,4036,3002,2000,1,11689980,1000,11588880,1000,1000,0
+before,10000,0,init10000,initial reconciliation,76129,30002,20000,1,147501270,10000,146490270,10000,10000,0
+before,100,2,io1,cold preview,335,301,0,1,0,0,0,0,100,0
+before,100,2,io1,warm preview,18,1,0,0,0,0,0,0,0,0
+before,100,2,io1,restart preview,19,1,0,0,0,0,0,0,0,0
+before,100,2,io1,no changes,34,2,0,0,0,0,0,0,0,0
+before,100,2,io1,upload 1,127,34,4,1,30890,1,14042,1,6,2
+before,100,2,io1,restart after upload 1,26,4,0,1,0,0,0,0,1,0
+before,100,2,io1,download 1,114,20,6,1,14922,1,14042,1,4,0
+before,100,2,io1,matching edits 1,44,5,2,1,14144,1,14042,1,1,0
+before,100,2,io1,upload 100,9406,3202,400,1,1679251,100,1393850,100,600,200
+before,100,2,io1,restart after upload 100,290,301,0,1,0,0,0,0,100,0
+before,100,2,io1,download 100,9012,1802,780,1,1474312,100,1383500,100,400,0
+before,100,2,io1,matching edits 100,734,302,200,1,1393610,100,1383500,100,100,0
+before,100,2,io2,cold preview,348,301,0,1,0,0,0,0,100,0
+before,100,2,io2,warm preview,18,1,0,0,0,0,0,0,0,0
+before,100,2,io2,restart preview,18,1,0,0,0,0,0,0,0,0
+before,100,2,io2,no changes,34,2,0,0,0,0,0,0,0,0
+before,100,2,io2,upload 1,131,34,4,1,30890,1,14042,1,6,2
+before,100,2,io2,restart after upload 1,26,4,0,1,0,0,0,0,1,0
+before,100,2,io2,download 1,113,20,6,1,14922,1,14042,1,4,0
+before,100,2,io2,matching edits 1,44,5,2,1,14144,1,14042,1,1,0
+before,100,2,io2,upload 100,9478,3202,400,1,1679251,100,1393850,100,600,200
+before,100,2,io2,restart after upload 100,300,301,0,1,0,0,0,0,100,0
+before,100,2,io2,download 100,9043,1802,780,1,1474312,100,1383500,100,400,0
+before,100,2,io2,matching edits 100,723,302,200,1,1393610,100,1383500,100,100,0
+before,100,2,io3,cold preview,339,301,0,1,0,0,0,0,100,0
+before,100,2,io3,warm preview,17,1,0,0,0,0,0,0,0,0
+before,100,2,io3,restart preview,18,1,0,0,0,0,0,0,0,0
+before,100,2,io3,no changes,36,2,0,0,0,0,0,0,0,0
+before,100,2,io3,upload 1,138,34,4,1,30890,1,14042,1,6,2
+before,100,2,io3,restart after upload 1,26,4,0,1,0,0,0,0,1,0
+before,100,2,io3,download 1,113,20,6,1,14922,1,14042,1,4,0
+before,100,2,io3,matching edits 1,43,5,2,1,14144,1,14042,1,1,0
+before,100,2,io3,upload 100,8906,3202,400,1,1679251,100,1393850,100,600,200
+before,100,2,io3,restart after upload 100,263,301,0,1,0,0,0,0,100,0
+before,100,2,io3,download 100,9383,1802,780,1,1474312,100,1383500,100,400,0
+before,100,2,io3,matching edits 100,705,302,200,1,1393610,100,1383500,100,100,0
+before,10000,0,mixed,cold preview,5079,30001,0,1,0,0,0,0,10000,0
+before,10000,0,mixed,warm preview,1106,1,0,0,0,0,0,0,0,0
+before,10000,0,mixed,restart preview,1238,1,0,0,0,0,0,0,0,0
+before,10000,0,mixed,changed preview and apply,2424,149,27,1,1434522,7,1395595,7,26,7
+before,10000,0,mixed,reconciled preview,1210,10,0,1,0,0,0,0,3,0
+before,10000,0,mixed2,cold preview,4979,30001,0,1,0,0,0,0,10000,0
+before,10000,0,mixed2,warm preview,1070,1,0,0,0,0,0,0,0,0
+before,10000,0,mixed2,restart preview,1200,1,0,0,0,0,0,0,0,0
+before,10000,0,mixed2,changed preview and apply,2382,149,27,1,1434522,7,1395595,7,26,7
+before,10000,0,mixed2,reconciled preview,1198,10,0,1,0,0,0,0,3,0
+before,10000,0,mixed3,cold preview,5020,30001,0,1,0,0,0,0,10000,0
+before,10000,0,mixed3,warm preview,1073,1,0,0,0,0,0,0,0,0
+before,10000,0,mixed3,restart preview,1200,1,0,0,0,0,0,0,0,0
+before,10000,0,mixed3,changed preview and apply,2369,149,27,1,1434522,7,1395595,7,26,7
+before,10000,0,mixed3,reconciled preview,1173,10,0,1,0,0,0,0,3,0
+after,100,0,init100,initial reconciliation,136,203,2,1,14160,1,14045,1,100,0
+after,1000,0,init1000,initial reconciliation,707,2003,2,1,139441,1,139325,1,1000,0
+after,10000,0,init10000,initial reconciliation,6260,20003,2,1,1392242,1,1392125,1,10000,0
+after,100,2,io1,cold preview,263,202,0,1,0,0,0,0,100,0
+after,100,2,io1,warm preview,21,1,0,0,0,0,0,0,0,0
+after,100,2,io1,restart preview,22,1,0,0,0,0,0,0,0,0
+after,100,2,io1,no changes,17,1,0,0,0,0,0,0,0,0
+after,100,2,io1,upload 1,112,27,4,2,30890,1,14042,1,5,2
+after,100,2,io1,restart after upload 1,18,1,0,0,0,0,0,0,0,0
+after,100,2,io1,download 1,113,20,6,1,14922,1,14042,1,4,0
+after,100,2,io1,matching edits 1,43,5,2,1,14144,1,14042,1,1,0
+after,100,2,io1,upload 100,7626,2502,400,2,1679251,100,1393850,100,500,200
+after,100,2,io1,restart after upload 100,16,1,0,0,0,0,0,0,0,0
+after,100,2,io1,download 100,8939,1703,780,1,1474312,100,1383500,100,400,0
+after,100,2,io1,matching edits 100,298,203,2,1,13950,1,13835,1,100,0
+after,100,2,io2,cold preview,259,202,0,1,0,0,0,0,100,0
+after,100,2,io2,warm preview,18,1,0,0,0,0,0,0,0,0
+after,100,2,io2,restart preview,18,1,0,0,0,0,0,0,0,0
+after,100,2,io2,no changes,18,1,0,0,0,0,0,0,0,0
+after,100,2,io2,upload 1,112,27,4,2,30890,1,14042,1,5,2
+after,100,2,io2,restart after upload 1,17,1,0,0,0,0,0,0,0,0
+after,100,2,io2,download 1,111,20,6,1,14922,1,14042,1,4,0
+after,100,2,io2,matching edits 1,42,5,2,1,14144,1,14042,1,1,0
+after,100,2,io2,upload 100,7521,2502,400,2,1679251,100,1393850,100,500,200
+after,100,2,io2,restart after upload 100,17,1,0,0,0,0,0,0,0,0
+after,100,2,io2,download 100,8951,1703,780,1,1474312,100,1383500,100,400,0
+after,100,2,io2,matching edits 100,298,203,2,1,13950,1,13835,1,100,0
+after,100,2,io3,cold preview,262,202,0,1,0,0,0,0,100,0
+after,100,2,io3,warm preview,18,1,0,0,0,0,0,0,0,0
+after,100,2,io3,restart preview,18,1,0,0,0,0,0,0,0,0
+after,100,2,io3,no changes,17,1,0,0,0,0,0,0,0,0
+after,100,2,io3,upload 1,112,27,4,2,30890,1,14042,1,5,2
+after,100,2,io3,restart after upload 1,17,1,0,0,0,0,0,0,0,0
+after,100,2,io3,download 1,112,20,6,1,14922,1,14042,1,4,0
+after,100,2,io3,matching edits 1,44,5,2,1,14144,1,14042,1,1,0
+after,100,2,io3,upload 100,7571,2502,400,2,1679251,100,1393850,100,500,200
+after,100,2,io3,restart after upload 100,17,1,0,0,0,0,0,0,0,0
+after,100,2,io3,download 100,9052,1703,780,1,1474312,100,1383500,100,400,0
+after,100,2,io3,matching edits 100,303,203,2,1,13950,1,13835,1,100,0
+after,10000,0,mixed,cold preview,4843,20002,0,1,0,0,0,0,10000,0
+after,10000,0,mixed,warm preview,1066,1,0,0,0,0,0,0,0,0
+after,10000,0,mixed,restart preview,1217,1,0,0,0,0,0,0,0,0
+after,10000,0,mixed,changed preview and apply,2615,121,27,2,43395,7,4468,7,22,7
+after,10000,0,mixed,reconciled preview,1216,1,0,1,0,0,0,0,0,0
+after,10000,0,mixed2,cold preview,4874,20002,0,1,0,0,0,0,10000,0
+after,10000,0,mixed2,warm preview,1051,1,0,0,0,0,0,0,0,0
+after,10000,0,mixed2,restart preview,1192,1,0,0,0,0,0,0,0,0
+after,10000,0,mixed2,changed preview and apply,2510,121,27,2,43395,7,4468,7,22,7
+after,10000,0,mixed2,reconciled preview,1173,1,0,1,0,0,0,0,0,0
+after,10000,0,mixed3,cold preview,4847,20002,0,1,0,0,0,0,10000,0
+after,10000,0,mixed3,warm preview,1035,1,0,0,0,0,0,0,0,0
+after,10000,0,mixed3,restart preview,1177,1,0,0,0,0,0,0,0,0
+after,10000,0,mixed3,changed preview and apply,2530,121,27,2,43395,7,4468,7,22,7
+after,10000,0,mixed3,reconciled preview,1166,1,0,1,0,0,0,0,0,0

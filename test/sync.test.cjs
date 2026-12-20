@@ -484,3 +484,101 @@ test("local metadata uses the desktop runtime regardless of UI mode", async () =
     assert.equal(mobileLocal.cacheHits, 0);
     assert.equal(cache.size, 0);
 });
+
+test("matching paths share one checkpoint and one history entry before separate mutations", async () => {
+    const { local, remote, archive, engine } = setup();
+    for (const name of ["x.md", "y.md", "z.md"]) {
+        await local.set(name, "same");
+        await remote.set(name, "same");
+    }
+    await apply(engine, await engine.preview(false, signal));
+    assert.equal(archive.baseline.size, 3);
+    assert.equal(archive.saves, 1);
+    assert.equal(archive.events.length, 1);
+    assert.equal(archive.events[0].path, "x.md");
+    assert.match(archive.events[0].reason, /3 paths/);
+
+    await local.set("x.md", "same update");
+    await remote.set("x.md", "same update");
+    local.files.delete("y.md");
+    remote.files.delete("y.md");
+    await local.set("a.md", "upload");
+    await remote.set("b.md", "download");
+    await apply(engine, await engine.preview(false, signal));
+    assert.equal(archive.saves, 4);
+    assert.deepEqual(archive.events.slice(1).map(e => e.outcome), ["skip", "upload", "download"]);
+    assert.match(archive.events[1].reason, /2 paths/);
+    assert.equal(archive.baseline.has("y.md"), false);
+    assert.equal(archive.baseline.get("x.md").hash, (await version(bytes("same update"), null)).hash);
+    assert.equal(archive.baseline.size, 4);
+});
+
+test("stable baseline skips rescans, retains housekeeping and consumes the plan", async () => {
+    const { local, remote, archive } = setup();
+    let scans = 0, flushes = 0;
+    const engine = new Engine(local, remote, archive, undefined, async () => scans++, async () => flushes++);
+    await local.set("a", "same");
+    await remote.set("a", "same");
+    await apply(engine, await engine.preview(false, signal));
+    assert.equal(scans, 2);
+    const steady = await engine.preview(false, signal);
+    steady.steps[0].action = "upload";
+    await apply(engine, steady);
+    assert.equal(scans, 3);
+    assert.equal(archive.prunes, 2);
+    assert.equal(archive.saves, 1);
+    assert.equal(flushes, 0);
+    await assert.rejects(apply(engine, steady), /fresh/);
+});
+
+test("agreed updates must revalidate before a batch save and honor cancellation", async () => {
+    const { local, remote, archive, engine } = setup();
+    await local.set("a", "same");
+    await remote.set("a", "same");
+    const stale = await engine.preview(false, signal);
+    await remote.set("a", "later");
+    await assert.rejects(apply(engine, stale), /changed/);
+    await remote.set("a", "same");
+    const cancel = new AbortController();
+    await assert.rejects(engine.apply(await engine.preview(false, signal), true, 30, cancel.signal,
+        () => cancel.abort()), /cancelled/i);
+    assert.equal(archive.saves, 0);
+    assert.equal(archive.events.length, 0);
+});
+
+test("verified remote changes share one cache flush and still recheck each source", async () => {
+    const { local, remote, archive } = setup();
+    let flushes = 0;
+    const engine = new Engine(local, remote, archive, undefined, undefined, async () => flushes++);
+    for (const name of ["a", "b"]) await local.set(name, "data");
+    remote.write = async function (...args) {
+        await Store.prototype.write.call(this, ...args);
+        return "verified";
+    };
+    await apply(engine, await engine.preview(false, signal));
+    assert.equal(flushes, 1);
+    assert.equal(remote.reads, 2);
+    assert.equal(local.reads, 6);
+    local.files.delete("b");
+    remote.remove = async path => {
+        remote.files.delete(path);
+        await local.set(path, "unexpected change");
+        return "verified";
+    };
+    await assert.rejects(apply(engine, await engine.preview(false, signal)), /changed/);
+    assert.ok(archive.baseline.has("b"));
+    assert.equal(flushes, 1);
+});
+
+test("only new downloads reuse the immediately preceding source read", async () => {
+    const { local, remote, archive, engine } = setup();
+    await remote.set("a.md", "new");
+    await apply(engine, await engine.preview(false, signal));
+    assert.equal(remote.reads, 2);
+    assert.equal(local.reads, 2);
+    assert.equal(archive.backups.length, 0);
+    await remote.set("a.md", "updated");
+    await apply(engine, await engine.preview(false, signal));
+    assert.equal(remote.reads, 5);
+    assert.deepEqual(archive.backups, [["a.md", "new"]]);
+});
