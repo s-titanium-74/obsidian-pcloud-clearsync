@@ -1,5 +1,7 @@
 # Sync time, requests and device writes
 
+See [the follow-up profile](profile-68.md) for the cost of saving the scan cache after seven changes.
+
 [Issue #65](https://github.com/s-titanium-74/obsidian-pcloud-clearsync/issues/65) and [issue #66](https://github.com/s-titanium-74/obsidian-pcloud-clearsync/issues/66) compare `d2422f0` with the optimized implementation. [Per-run results](sync-io.csv) include download counts, state and history writes, and bytes written.
 
 ## Measurements

@@ -1,4 +1,4 @@
-// Run with: node --expose-gc scripts/scale.cjs [100|1000|10000] [mock latency in ms] [--initial|--io]
+// Run with: node --expose-gc scripts/scale.cjs [100|1000|10000] [mock latency in ms] [--initial|--io|--profile|--coalesce]
 const assert = require("node:assert/strict");
 const { createHash } = require("node:crypto");
 const fs = require("node:fs/promises");
@@ -14,6 +14,8 @@ assert.ok([100, 1000, 10000].includes(count), "Choose 100, 1,000 or 10,000 files
 assert.ok(Number.isFinite(latency) && latency >= 0, "Latency must be nonnegative.");
 const initial = process.argv[4] === "--initial";
 const io = process.argv[4] === "--io";
+const coalesce = process.argv[4] === "--coalesce";
+const profiling = coalesce || process.argv[4] === "--profile";
 const filesPerFolder = 50;
 const scope = "scale:EU-1-1";
 const timestamp = new Date("2020-01-01T00:00:00Z");
@@ -361,6 +363,7 @@ async function main() {
       }));
     }
 
+    let changing = false;
     async function newEngine() {
       if (!scans) scans = await loadScans(app, scope);
       const local = new Local(app, undefined, scans.local);
@@ -368,7 +371,20 @@ async function main() {
         { id: cloud.root, path: "/vault" }, undefined, undefined, scans.remote);
       const archive = new Archive(app, scope);
       const persist = scanSignal => saveScans(app, scans, scanSignal);
-      lastEngine = new Engine(local, remote, archive, undefined, persist, persist);
+      if (profiling) {
+        const timed = require("./profile.cjs")(measure, local, remote, archive);
+        let calls = 0;
+        const scanned = scanSignal => {
+          // Counterfactual for this immediate-apply workload only. Keep both
+          // scans and all safety checks, defer just the optional cache saves.
+          if (coalesce && changing) return Promise.resolve();
+          return timed(++calls === 1 ? "previewCache" : "recheckCache", persist, scanSignal);
+        };
+        lastEngine = new Engine(local, remote, archive, undefined, scanned,
+          scanSignal => timed("finalCache", persist, scanSignal));
+      } else {
+        lastEngine = new Engine(local, remote, archive, undefined, persist, persist);
+      }
       return { local, remote };
     }
 
@@ -524,6 +540,7 @@ async function main() {
     expected.set(newRemote, describe(newNote));
     changed.set(newRemote, "download");
 
+    changing = true;
     await phase("changed preview and apply", async () => {
       const changedStart = performance.now();
       const detail = await preview(new Map([...changed].sort(([a], [b]) => a < b ? -1 : 1)));
@@ -533,6 +550,10 @@ async function main() {
       return { ...detail, previewMs };
     });
 
+    changing = false;
+    if (coalesce) assert.equal(measure.current.cacheWrites, 1);
+    // Use the original post-apply storage for restart, before the next preview refreshes it.
+    const savedStorage = new Map(deviceStorage);
     const archive = new Archive(app, scope);
     const baseline = await archive.snapshot();
     assert.equal(baseline.size, count);
@@ -564,6 +585,13 @@ async function main() {
       assert.equal(detail.skip, count);
       return detail;
     });
+    if (profiling) {
+      deviceStorage.clear();
+      for (const [key, value] of savedStorage) deviceStorage.set(key, value);
+      app = newApp();
+      scans = undefined;
+      await phase("restart after changes", () => preview(new Map()));
+    }
     console.log(JSON.stringify({
       verifiedFiles: expected.size, verifiedRecoveries: backups.size, historyEntries: history.length,
       processMaxRssMiB: Math.round(process.resourceUsage().maxRSS / 1024),
