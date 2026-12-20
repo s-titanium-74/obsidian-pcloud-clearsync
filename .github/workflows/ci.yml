@@ -25,6 +25,7 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/')
         env:
           PCLOUD_APP_KEY: ${{ vars.PCLOUD_RELEASE_APP_KEY }}
+          PCLOUD_APP_FOLDER_NAME: ${{ vars.PCLOUD_RELEASE_APP_FOLDER_NAME }}
           PCLOUD_RELEASE_APP_KEY: ${{ vars.PCLOUD_RELEASE_APP_KEY }}
           PCLOUD_TEST_APP_KEY: ${{ vars.PCLOUD_APP_KEY }}
         run: npm run package

@@ -8,7 +8,7 @@ node --expose-gc scripts/scale.cjs 1000
 node --expose-gc scripts/scale.cjs 10000
 ```
 
-To repeat the baseline, extract the trusted revision with `git archive d68f3b0` into a separate directory, install its dependencies and copy the current `scripts/scale.cjs` into that checkout. Repeat each command three times. The initial mode was added for this comparison. Original seeded baseline runs used the earlier harness with the same workload and timing boundaries.
+To repeat the baseline, extract the trusted revision with `git archive d68f3b0` into a separate directory, install its dependencies and copy the current `scripts/scale.cjs` and `test/vault.cjs` into that checkout. Repeat each command three times. The initial mode was added for this comparison. Original seeded baseline runs used the earlier harness with the same workload and timing boundaries.
 
 The temporary local filesystem holds 50 files per folder, including 10% 16 KiB binary files. The simulated pCloud API adds no network latency. Initial reconciliation starts with identical trees and no baseline, then previews and applies the plan to record every file. It measures no first-time uploads. The other runs seed a synchronized baseline in one write. Cold preview has no cached hashes. Restart reconstructs the app, archive and scan state in the same process. Each seven-change run includes additions, edits, deletions and a conflict. The harness checks the final files on both sides and verifies five restored backups per run.
 
@@ -40,3 +40,24 @@ Median milliseconds across three fresh processes per version on Linux under WSL,
 ## Small vault control
 
 Run `node scripts/benchmark.cjs d68f3b0 3 2 5` with the trusted baseline available in Git. This separate 100-file workload adds 2 ms per simulated request and alternates version order. Each median includes preview and apply. Cold sync took 595.5 → 596.8 ms, warm sync 36.1 → 30.6 ms, restart sync 33.3 → 33.8 ms and one local edit 121.8 → 122.8 ms. Small vaults already fit in the plain cache.
+
+## Pre-beta workload check (#61)
+
+One fresh Linux/WSL process per workload on Node 24.16.0 and AMD Ryzen 7 255, using the sync implementation at `a66dcd9` and the updated vault fixture. Run both commands for each size, substituting 100, 1000 or 10000 for N.
+
+```sh
+node --expose-gc scripts/scale.cjs N 0 --initial
+node --expose-gc scripts/scale.cjs N
+```
+
+Times are milliseconds. The initial run reconciles identical trees without a baseline, including history and checkpoint writes. It does not measure uploading a vault. Restart reconstructs plugin state. The changed column includes preview and apply. Peak RSS in MiB includes the mock server and is shown for initial and seeded runs respectively.
+
+| Files | Initial | Cold preview | Warm preview | Restart preview | Seven changes | Next preview | Peak RSS |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 100 | 410 | 102 | 16 | 16 | 145 | 15 | 90 / 92 |
+| 1,000 | 3,891 | 594 | 112 | 126 | 360 | 119 | 133 / 136 |
+| 10,000 | 76,592 | 5,139 | 1,071 | 1,208 | 2,396 | 1,203 | 363 / 395 |
+
+Initial runs used 302, 3,002 and 30,002 requests. Each warm and restart preview made one recursive listing and zero downloads. Each seven-change run used 149 requests and 26 downloads. All final files and five restores per seeded run passed verification. The 10,000-file initial run made 10,000 state writes totaling 146,490,270 bytes. Profile initial checkpoint and history costs before changing the recovery guarantees. There was no simulated network delay. These single samples are workload checks, not performance guarantees.
+
+A separate 100-file control compared `a66dcd9` with the safety changes using `node scripts/benchmark.cjs a66dcd9 3 2 5`. Median preview plus apply times in milliseconds were 604.4 → 599.0 cold, 34.3 → 33.7 warm, 33.5 → 33.4 after restart and 118.7 → 123.0 for one local edit. Request counts were unchanged. The local edit exercises upload, so this control does not quantify Markdown download cost.

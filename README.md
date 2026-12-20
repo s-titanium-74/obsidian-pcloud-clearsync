@@ -1,6 +1,6 @@
 # ClearSync for pCloud
 
-ClearSync is an experimental bidirectional sync plugin for Obsidian. It previews changes between a vault and an existing pCloud folder, records decisions and makes local recovery copies before replacement or deletion.
+ClearSync is an experimental bidirectional sync plugin for Obsidian. It previews changes between a vault and a pCloud folder, records decisions and makes local recovery copies before replacement or deletion.
 
 **Use only disposable test vaults and test accounts.** Windows testing is partial. Android verification, provider polling guarantees and production permissions are pending. Sync is disabled on iOS. No public release is available. The minimum target is Obsidian 1.11.5. Community-directory submission is outside this preview.
 
@@ -8,7 +8,7 @@ ClearSync is an experimental bidirectional sync plugin for Obsidian. It previews
 
 1. Follow the [installation guide](docs/manual-install.md) to install a configured build. A source build without a public app key cannot connect.
 2. Open **Settings → ClearSync for pCloud → Connect**. Review the browser consent screen, approve access and return to Obsidian.
-3. Select **Choose** and open an existing disposable folder. Check the path and ID before selecting **Use this folder**. The whole eligible vault participates. Switching folders keeps the previous folder's history separate.
+3. Select **Choose** and open a disposable folder or select **New folder**. The picker shows the location in pCloud Drive under `/Applications/<app folder>`. Creating a folder changes pCloud immediately. Check the path and ID before selecting **Use this folder**. The whole eligible vault participates. Switching folders keeps the previous folder's history separate.
 4. Select an [application mode](docs/modes.md) before running **ClearSync for pCloud: Sync**. New setups apply non-conflicting changes immediately, including deletions. Existing settings retain manual review. Choose **Manual review** to preview everything before applying. Optional automatic triggers start disabled. Closing a review leaves completed changes in place.
 5. Check the desktop status bar, mobile ribbon or **Show status** command for [pending changes](docs/modes.md#status-and-settings). Click a review notice or the desktop status bar to inspect a fresh plan before applying anything. Remote changes are detected on the next scan. For timing diagnostics, enable [Debug mode](docs/modes.md#debug-mode) under **Advanced**.
 6. Check **History and recovery**. View small text backups or restore a separate copy. Disconnect clears local credentials. Revoke access separately in pCloud.

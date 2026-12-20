@@ -111,6 +111,26 @@ export class Cloud implements Store {
     return Cloud.childFolders(this.root, await this.list(this.root.id, signal));
   }
 
+  async createFolder(name: string, signal: AbortSignal): Promise<Root> {
+    checkSignal(signal);
+    if (name.includes("/") || name.trim() !== name || excluded(name)) {
+      throw new ApiError("Enter one visible folder name without surrounding spaces or slashes.");
+    }
+    validatePath(name);
+    const parent = this.root.id;
+    if (this.find(await this.list(parent, signal), name)) {
+      throw new ApiError("This name is already in use. Open the existing folder or choose another name.");
+    }
+    checkSignal(signal);
+    const { metadata } = await this.call<Metadata>("createfolder", { folderid: String(parent), name }, signal);
+    checkSignal(signal);
+    verifyEntry(metadata, parent);
+    if (!metadata.isfolder || metadata.name !== name || !metadata.folderid || metadata.folderid === parent) {
+      throw new ApiError("Could not verify the new folder. Reopen the picker to check pCloud.");
+    }
+    return Cloud.childFolders(this.root, [metadata])[0];
+  }
+
   private async download(entry: Entry, signal: AbortSignal): Promise<Uint8Array> {
     type ContentLink = { hosts?: unknown; path?: unknown };
     const fields = { fileid: String(entry.fileid), skipfilename: "1" };

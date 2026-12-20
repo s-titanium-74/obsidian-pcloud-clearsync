@@ -211,13 +211,19 @@ export class Local implements Store {
         return { data, mtime: after.mtime };
     }
 
+    preflightWrite(path: string, original: Uint8Array, data: Uint8Array, signal: AbortSignal): void {
+        // Validate now, then prepare again at commit time against the latest editor state.
+        if (isMarkdown(path)) prepareMarkdown(this.app, path, original, data, signal);
+    }
+
     checkEdits(path: string, data: Uint8Array | null): void {
         checkEdits(this.app, path, data);
     }
 
-    private async verify(path: string, expected: Version | undefined, signal: AbortSignal) {
+    private async verify(path: string, expected: Version | undefined, signal: AbortSignal, preparing = false) {
         const current = await this.read(path, signal);
         if (!same(current ? await version(current, null) : undefined, expected)) {
+            if (preparing && expected && current && isMarkdown(path)) throw new DeferredEdit();
             throw new SafeError("Local file changed after planning.");
         }
         return current;
@@ -300,9 +306,9 @@ export class Local implements Store {
         const staged = await this.inspect(stage);
         const target = await this.inspect(path);
         const copied = record.format === 2;
-        // A rejected process callback never returned replacement text. A concurrent
-        // save may have updated the note while Obsidian queued the callback.
-        const untouched = copied && declined && target && old && staged;
+        // Only the live writer knows it has not handed replacement text to
+        // Obsidian. A concurrent save during preparation must survive cleanup.
+        const untouched = copied && declined && target && staged;
         const rollback = (copied || !old) && same(target, before);
         const installed = (copied || !staged) && same(target, after);
         const gap = !target && !!old;
@@ -362,7 +368,7 @@ export class Local implements Store {
         await this.locked(async () => {
             try {
                 if (await this.readRecord()) throw new SafeError("Recover the interrupted replacement before writing files.");
-                await this.verify(path, expected, signal);
+                await this.verify(path, expected, signal, true);
                 await this.track(path, () => this.stageAndReplace(path, data, expected, signal));
             } catch (error) {
                 if (error instanceof SafeError) throw error;
@@ -375,13 +381,15 @@ export class Local implements Store {
         await this.verifyPath(path, true);
         const id = crypto.randomUUID();
         const { stage, aside } = siblings(path, id);
+        const pendingCopy = aside + ".pending";
+        let preparingCopy: Uint8Array | undefined;
         const after = await version(data, null);
         await this.expect(stage, undefined);
         await this.adapter.writeBinary(stage, data.slice().buffer);
         let published = false;
         try {
             await this.expect(stage, after);
-            const original = await this.verify(path, expected, signal);
+            const original = await this.verify(path, expected, signal, true);
             checkSignal(signal);
             if (!expected || !original) {
                 this.checkEdits(path, null);
@@ -392,21 +400,31 @@ export class Local implements Store {
             const process = isMarkdown(path) ? prepareMarkdown(this.app, path, original, data, signal) : null;
             await this.expect(aside, undefined);
             const record: Replacement = { format: process ? 2 : 1, id, path, before: expected, after };
-            // Publish first so even an interrupted copy cannot be mistaken for a safe replacement.
+            if (process) {
+                // A short write must not leave a corrupt recovery record or an
+                // orphan .clearsync-old file that blocks the next vault scan.
+                await this.expect(pendingCopy, undefined);
+                preparingCopy = original;
+                await this.adapter.writeBinary(pendingCopy, original.slice().buffer);
+                await this.expect(pendingCopy, expected);
+                if (!same(await this.inspect(path), expected)) throw new DeferredEdit();
+                checkSignal(signal);
+            }
             const digest = await this.publish(record);
             published = true;
-            let declined = false;
+            let declined = !!process;
             try {
                 await this.expect(aside, undefined);
                 if (process) {
-                    await this.adapter.writeBinary(aside, original.slice().buffer);
+                    await this.rename(pendingCopy, aside);
+                    preparingCopy = undefined;
                     await this.expect(aside, expected);
                     await this.expect(this.journal, digest);
                 }
                 await this.expect(stage, after);
-                await this.verify(path, expected, signal);
-                checkSignal(signal);
                 if (process) {
+                    if (!same(await this.inspect(path), expected)) throw new DeferredEdit();
+                    declined = false;
                     try {
                         await process();
                     } catch (error) {
@@ -414,6 +432,8 @@ export class Local implements Store {
                         throw error;
                     }
                 } else {
+                    await this.verify(path, expected, signal);
+                    checkSignal(signal);
                     await this.rename(path, aside);
                     await this.expect(this.journal, digest);
                     await this.expect(aside, expected);
@@ -429,6 +449,15 @@ export class Local implements Store {
             }
             await this.verify(path, after, signal);
         } finally {
+            if (preparingCopy) {
+                // ENOSPC can leave a partial write. Only remove a verified
+                // prefix of the bytes we attempted to copy at this unique path.
+                const saved = await this.inspect(pendingCopy);
+                if (saved && saved.size <= preparingCopy.length &&
+                    same(saved, await version(preparingCopy.subarray(0, saved.size), null))) {
+                    await this.adapter.remove(pendingCopy);
+                }
+            }
             if (!published && same(await this.inspect(stage), after)) await this.adapter.remove(stage);
         }
     }

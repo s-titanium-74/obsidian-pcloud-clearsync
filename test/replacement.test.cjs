@@ -234,6 +234,46 @@ for (const [path, desktop] of [["notes/a.md", true], ["notes/B.MARKDOWN", false]
 
 const deferred = error => error.constructor.name === "DeferredEdit";
 
+for (const [phase, marker] of [["stage", ".clearsync-stage-"], ["copy", ".clearsync-old-"], ["journal", journal + ".pending-"]]) {
+  test("autosave during Markdown " + phase + " preparation defers only the changed note", async t => {
+    const f = await noteFixture(t);
+    const process = t.mock.method(f.vault, "process");
+    const write = f.adapter.writeBinary;
+    f.adapter.writeBinary = async (path, data) => {
+      await write(path, data);
+      if (path.includes(marker)) {
+        await f.adapter.write(f.path, "autosaved edit");
+      }
+    };
+    await assert.rejects(f.replace(), deferred);
+    assert.equal(process.mock.callCount(), 0);
+    await f.recover();
+    assert.deepEqual(await f.contents(), { [f.path]: Buffer.from("autosaved edit") });
+    await f.local().write("notes/other.md", new TextEncoder().encode(updated), undefined, signal);
+  });
+}
+
+test("partial ENOSPC while copying the original cannot publish or block recovery", async t => {
+  const f = await noteFixture(t);
+  const process = t.mock.method(f.vault, "process");
+  const write = f.adapter.writeBinary;
+  let journalAtFailure;
+  f.adapter.writeBinary = async (path, data) => {
+    if (!path.includes(".clearsync-old-")) return write(path, data);
+    await write(path, data.slice(0, 2));
+    journalAtFailure = await f.adapter.exists(journal);
+    throw new Error("ENOSPC");
+  };
+  await assert.rejects(f.replace(), /Local replacement failed/);
+  assert.equal(journalAtFailure, false);
+  assert.equal(process.mock.callCount(), 0);
+  await f.recover();
+  assert.deepEqual(await f.contents(), { [f.path]: Buffer.from(original) });
+  f.adapter.writeBinary = write;
+  await f.replace();
+  assert.deepEqual(await f.contents(), { [f.path]: Buffer.from(updated) });
+});
+
 test("unsaved changes in a second tab block replacement and deletion", async t => {
   const f = await noteFixture(t);
   f.open();

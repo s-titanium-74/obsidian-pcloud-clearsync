@@ -1,4 +1,4 @@
-// Run with: node --expose-gc scripts/scale.cjs [1000|10000] [mock latency in ms] [--initial]
+// Run with: node --expose-gc scripts/scale.cjs [100|1000|10000] [mock latency in ms] [--initial]
 const assert = require("node:assert/strict");
 const { createHash } = require("node:crypto");
 const fs = require("node:fs/promises");
@@ -10,7 +10,7 @@ const { buildSync } = require("esbuild");
 
 const count = Number(process.argv[2] ?? 1000);
 const latency = Number(process.argv[3] ?? 0);
-assert.ok([1000, 10000].includes(count), "Choose 1,000 or 10,000 files.");
+assert.ok([100, 1000, 10000].includes(count), "Choose 100, 1,000 or 10,000 files.");
 assert.ok(Number.isFinite(latency) && latency >= 0, "Latency must be nonnegative.");
 const initial = process.argv[4] === "--initial";
 const filesPerFolder = 50;
@@ -257,7 +257,7 @@ async function main() {
   const measure = { current: createCounters() };
   const deviceStorage = new Map();
   const newApp = () => ({
-    vault: { adapter: adapter(temp, measure), configDir: ".obsidian" },
+    ...require("../test/vault.cjs")(adapter(temp, measure)),
     loadLocalStorage: key => deviceStorage.has(key) ? JSON.parse(deviceStorage.get(key)) : null,
     saveLocalStorage: (key, value) => {
       if (value === null) deviceStorage.delete(key);
