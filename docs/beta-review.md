@@ -9,6 +9,12 @@ Scope covers the source, synthetic tests and distribution workflow for [#51](htt
 - After cancellation, interrupted remote staging can leave hidden files. Confirm ownership before any cleanup. Do not remove the archive or hand-edit checkpoints to unblock sync. Verify restoration after upgrade and keep a matching pre-upgrade copy for rollback.
 - A new setup applies independent changes, including deletions, when sync is invoked. Optional triggers start off. Review these defaults and the large-change prompt with testers. Cached hashes never authorize a replacement on their own.
 
+### Pre-beta audit (#61)
+
+- A simulated concurrent pCloud writer replaced a file between the last check and the rename request. The server accepted the overwrite before the client noticed a different deleted ID. A simulated external local save during a pending delete also disappeared. The backup contained only the earlier contents. Remote version recovery is unverified. Track both cases in [#62](https://github.com/s-titanium-74/obsidian-pcloud-clearsync/issues/62). Avoid simultaneous writers and pause other sync tools.
+- Markdown preparation now checks invalid text and unavailable notes before allocating an archive backup. Repeated deferrals in these cases leave backup usage unchanged. Tests inject saves during preparation and a short copy when storage is exhausted. Unexpected versions after restart still require manual review.
+- The automated suite covers interrupted writes, retention, storage limits, expired backups, stale plans and large-change confirmation. Device checks and production authorization remain separate release requirements.
+
 ## Authentication and privacy
 
 - The browser request carries the public client ID and a random polling ID. The plugin checks the regional response and account before saving the credential through SecretStorage. Connection errors expose selected numeric codes. Tests cover invalid regions, revoked-grant responses, late cancellation and masking transport errors.

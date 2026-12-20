@@ -214,7 +214,7 @@ async function trial(implementation, temp) {
   // Keep only serialized values on the device across app restarts.
   const storage = new Map();
   const createApp = () => ({
-    vault: { adapter: Object.assign(new FileSystemAdapter(), vaultAdapter(root, counters)), configDir: ".obsidian" },
+    ...require("../test/vault.cjs")(Object.assign(new FileSystemAdapter(), vaultAdapter(root, counters))),
     loadLocalStorage: key => storage.has(key) ? JSON.parse(storage.get(key)) : null,
     saveLocalStorage: (key, value) => {
       if (value === null) storage.delete(key);

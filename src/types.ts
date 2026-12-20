@@ -9,6 +9,7 @@ export type Action = "upload"|"download"|"delete-local"|"delete-remote"|"skip";
 export interface Step { path: string; local?: Version; remote?: Version; action: Action; reason: string; conflict: boolean }
 export interface Plan { baselineSize?: number; limits?: Limits; scope: string; steps: Step[]; large: boolean }
 export interface Store {
+ preflightWrite?(path: string, original: Uint8Array, data: Uint8Array, signal: AbortSignal): void;
  checkEdits?(path: string, data: Uint8Array | null): void;
  recover?(signal: AbortSignal): Promise<void>;
  scan(signal: AbortSignal): Promise<Snapshot>;

@@ -201,6 +201,7 @@ export class Engine {
             const sourceVersion = targetLocal ? remote : local;
             const targetData = targetLocal ? localData : remoteData;
             const sourceData = targetLocal ? remoteData : localData;
+            if (targetData && sourceData) target.preflightWrite?.(path, targetData, sourceData, signal);
             if (targetData) backup = await this.archive.backup(path, targetData, reason);
             await this.checked(source, path, sourceVersion, signal);
             if (!targetLocal) this.local.checkEdits?.(path, localData);

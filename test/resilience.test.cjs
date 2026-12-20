@@ -302,7 +302,8 @@ test("a local target edited during staging is preserved and its stage is cleaned
     await write(path, data);
     if (path.startsWith(".clearsync-stage-")) await adapter.write("note.md", "external local edit");
   };
-  await assert.rejects(run.apply(await run.preview()), /changed/i);
+  assert.equal(await run.apply(await run.preview()), 1);
+  assert.ok((await run.archive.history()).some(entry => entry.path === "note.md" && entry.outcome === "deferred"));
   assert.equal(await adapter.read("note.md"), "external local edit");
   assert.equal(provider.content("note.md"), "cloud edit");
   assert.deepEqual(await run.archive.snapshot(), initial);

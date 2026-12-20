@@ -241,6 +241,38 @@ test("real stores and recovery archive cooperate through first sync, no-op, chan
   assert.deepEqual(recoveryPlan.steps.map(step => [step.path, step.action]), [[recovered, "upload"]]);
 });
 
+test("repeated Markdown deferrals consume no backup capacity until the update can proceed", async t => {
+  const root = await fs.mkdtemp(join(tmpdir(), "clearsync-preflight-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const app = vaultApp(Object.assign(new FileSystemAdapter(), vaultAdapter(root)));
+  await app.vault.adapter.mkdir(".obsidian");
+  const provider = new FakePcloud();
+  const rootId = provider.folder(-1, "selected");
+  t.mock.method(global, "fetch", provider.fetch.bind(provider));
+  const cloud = new Cloud({region: "EU", account: "1", token: "mock-token"}, {id: rootId, path: "/selected"});
+  const archive = new Archive(app, "preflight:EU-1-" + rootId);
+  const engine = new Engine(new Local(app), cloud, archive);
+  const sync = async () => engine.apply(await engine.preview(false, signal), true, 30, signal, () => {});
+  provider.file(rootId, "note.md", "original");
+  await sync();
+  const baseline = await archive.snapshot();
+
+  provider.file(rootId, "note.md", Uint8Array.of(255));
+  assert.equal(await sync(), 1);
+  assert.equal(await sync(), 1);
+  provider.file(rootId, "note.md", "valid");
+  const unindexed = t.mock.method(app.vault, "getFileByPath", () => null);
+  assert.equal(await sync(), 1);
+  assert.equal((await archive.usage()).bytes, 0);
+  assert.deepEqual(await archive.snapshot(), baseline);
+  assert.equal(await app.vault.adapter.read("note.md"), "original");
+
+  unindexed.mock.restore();
+  assert.equal(await sync(), 0);
+  assert.equal((await archive.usage()).bytes, bytes("original").length);
+  assert.equal(await app.vault.adapter.read("note.md"), "valid");
+});
+
 test("restored scans detect same-size edits made while the app was closed", async t => {
   const root = await fs.mkdtemp(join(tmpdir(), "clearsync-restart-"));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
