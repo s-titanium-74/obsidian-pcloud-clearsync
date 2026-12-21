@@ -14,7 +14,12 @@ For updates, disable the plugin, replace all three files together and enable it 
 
 ## Choose a sync folder
 
-Open **Settings → ClearSync for pCloud → Sync folder → Choose**. The picker’s `/` represents the app folder in pCloud Drive. Only its descendants appear. If the list is empty, use **New folder**, enter a single name and select **Create**. This creates the folder immediately and opens it. **Use this folder** saves the selection. Closing the picker keeps the old selection and leaves any new folder in pCloud.
+Open **Settings → ClearSync for pCloud → Sync folder → Choose**. The picker starts at the dedicated app folder, even when a subfolder is already selected.
+
+1. Check **Saved sync folder** at the top. A **Current** label identifies that folder when it appears in the list.
+2. Click or tap a folder row to open it. Select a name in the path above the list to go back to that level.
+3. To create a subfolder, choose **New folder**, enter a name and select **Create**. ClearSync creates it in pCloud immediately and opens it.
+4. Check the full destination path below the list. **Use this folder** saves that location. **Cancel** keeps the previous selection. Any folders you created remain in pCloud.
 
 The whole vault participates in the next sync. Changing the folder does not move existing files. Each folder ID has its own history. For a new destination, pause automatic triggers and select **Manual review** before switching. Avoid alternating between a folder and its descendant because their contents overlap. The displayed account path uses the configured app folder name and the path at selection time. If a folder has been renamed, reopen the picker to check the current path.
 

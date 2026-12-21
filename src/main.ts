@@ -274,14 +274,16 @@ export default class ClearSyncPlugin extends Plugin {
     } catch (error) { return safeMessage(error); }
   }
 
-  private async run(label: string, action: (signal: AbortSignal) => Promise<void>) {
+  private async run(label: string, action: (signal: AbortSignal) => Promise<void>, keepSettingsPosition = false) {
     if (this.lifetime.signal.aborted) return;
     if (this.operation) return this.notify("Finish or cancel the current operation first.");
     const operation = this.operation = new AbortController();
     this.busy = label;
     try {
       this.refreshIndicator();
-      this.tab.refresh();
+      // Keep the form mounted while updating preferences or picking a folder. The short busy view
+      // would clamp the host's scroll position and discard the active control.
+      if (!keepSettingsPosition) this.tab.refresh();
       await action(operation.signal);
     } catch (error) {
       this.notify(operation.signal.aborted ? "Cancelled. Review history before retrying." : safeMessage(error));
@@ -289,7 +291,10 @@ export default class ClearSyncPlugin extends Plugin {
       this.operation = undefined;
       this.busy = "";
       this.refreshIndicator();
-      if (!this.lifetime.signal.aborted) this.tab.refresh();
+      if (!this.lifetime.signal.aborted) {
+        if (keepSettingsPosition) this.tab.refreshAfterSave();
+        else this.tab.refresh();
+      }
     }
   }
 
@@ -307,7 +312,7 @@ export default class ClearSyncPlugin extends Plugin {
       if (!this.lifetime.signal.aborted && ["startup", "resume", "delay", "interval", "minimum"].some(k => k in values)) {
         this.configureTriggers(false);
       }
-    });
+    }, true);
   }
 
   private resetScans() {
@@ -343,12 +348,12 @@ export default class ClearSyncPlugin extends Plugin {
   choose() {
     return this.run("Choosing folder", async signal => {
       const session = this.session();
-      const root = await pickRoot(this.app, session, signal);
+      const root = await pickRoot(this.app, session, signal, this.root(session));
       if (!root || signal.aborted) return;
       await this.persist({ ...this.prefs, roots: { ...this.prefs.roots, [identity(session)]: root } });
       this.clearReview();
       this.resetScans();
-    });
+    }, true);
   }
 
   sync(history = false) {
