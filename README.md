@@ -16,7 +16,7 @@ If another device or app saves a file after ClearSync’s final check but before
 
 1. [Install the test plugin](docs/manual-install.md) and enable it. A source build needs a public pCloud app key to connect.
 2. Open **Settings → ClearSync for pCloud → Connect**. Check that pCloud grants access only to the dedicated app folder. Approve in your browser and return to Obsidian.
-3. Under **Sync folder**, select **Choose**. The picker’s `/` means `/Applications/<app folder>` in pCloud Drive. If it is empty, **New folder** lets you create a folder immediately. Check the displayed path and select **Use this folder**.
+3. Under **Sync folder**, select **Choose**. The picker starts at `/Applications/<app folder>` in pCloud Drive. Open a folder by name or use **New folder**. Check the destination below the list before choosing **Use this folder**.
 4. Set **Application mode** to **Manual review** for your first test. New installations default to **Automatic non-conflicts**, which can apply changes, including deletions, as soon as you run a sync.
 5. Run **ClearSync for pCloud: Sync**. Check the proposed uploads, downloads and deletions. Use **Compare text** for small Markdown or text files, then choose a version or defer a decision. Select **Apply plan** when ready.
 

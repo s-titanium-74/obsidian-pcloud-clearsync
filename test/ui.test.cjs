@@ -163,8 +163,10 @@ test("folder picker stores the resolved app root ID and navigates using exact fo
 
   let nodes = [];
   class Element {
-    createEl(tag, { text }) {
-      const node = { tag, text, setText(value) { this.text = value; } };
+    createDiv(options) { return this.createEl("div", options); }
+    createSpan(options) { return this.createEl("span", options); }
+    createEl(tag, { text } = {}) {
+      const node = { tag, text, createEl: this.createEl, createDiv: this.createDiv, createSpan: this.createSpan, setAttribute() {}, setText(value) { this.text = value; } };
       nodes.push(node);
       return node;
     }
@@ -189,16 +191,16 @@ test("folder picker stores the resolved app root ID and navigates using exact fo
       return this;
     }
   }
-  const { pickRoot } = load("settings", { obsidian: { Modal, Setting, PluginSettingTab: class {} } });
+  const { pickRoot } = load("settings", { obsidian: { Modal, Setting, setIcon() {}, PluginSettingTab: class {} } });
   const session = { region: "US", account: "1", token: "synthetic" };
   const click = text => nodes.find(node => node.text === text).onclick();
   const selected = pickRoot({}, session, new AbortController().signal);
   await tick();
-  assert.ok(nodes.some(node => node.text === "/ (ID 123)"));
-  click("Open");
+  assert.ok(nodes.some(node => node.text === "/Applications/<app folder>"));
+  nodes.find(node => node.tag === "button" && !node.text).onclick();
   await tick();
-  assert.ok(nodes.some(node => node.text === "/Nested (ID 124)"));
-  click("Up");
+  assert.ok(nodes.some(node => node.text === "/Applications/<app folder>/Nested"));
+  click("App folder");
   await tick();
   click("Use this folder");
   assert.deepEqual(await selected, { id: 123, path: "/" });

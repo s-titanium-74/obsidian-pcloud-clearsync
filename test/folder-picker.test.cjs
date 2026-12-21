@@ -5,13 +5,13 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
 const root = { id: 123, path: "/" };
 const child = { id: 124, path: "/Notes" };
 
-async function picker(create) {
+async function picker(create, saved, children = []) {
   const nodes = [];
   const calls = [];
   const controller = new AbortController();
   class Cloud {
     constructor(_, parent) { this.parent = parent; }
-    static async discover() { return { root, children: [] }; }
+    static async discover() { return { root, children }; }
     async folders() { return this.parent === root && calls.length ? [child] : []; }
     createFolder(name, signal) {
       calls.push({ parent: this.parent, name, signal });
@@ -21,8 +21,10 @@ async function picker(create) {
   class Modal {
     contentEl = {
       empty() { nodes.length = 0; },
+      createDiv(options) { return this.createEl("div", options); },
+      createSpan(options) { return this.createEl("span", options); },
       createEl(tag, options) {
-        const el = { tag, text: options?.text, value: "", focus() {}, setAttribute() {},
+        const el = { tag, createEl: this.createEl, createDiv: this.createDiv, createSpan: this.createSpan, get click() { return this.onclick; }, text: options?.text, value: "", focus() {}, setAttribute() {},
           setText(value) { this.text = value; } };
         nodes.push(el);
         return el;
@@ -50,9 +52,9 @@ async function picker(create) {
     }
   }
   const {pickRoot} = load("settings", {
-    obsidian: { Modal, Setting, PluginSettingTab: class {} }, "./cloud": { Cloud }, "./key": {APP_FOLDER_NAME:"Test App"},
+    obsidian: { Modal, Setting, setIcon() {}, PluginSettingTab: class {} }, "./cloud": { Cloud }, "./key": {APP_FOLDER_NAME:"Test App"},
   });
-  const result = pickRoot({}, {}, controller.signal);
+  const result = pickRoot({}, {}, controller.signal, saved);
   await tick();
   const button = text => nodes.find(n => n.text === text);
   const type = value => {
@@ -65,9 +67,9 @@ async function picker(create) {
 
 test("an empty app folder offers creation and explicit selection of the created child", async () => {
   const {nodes, button, type, calls, result} = await picker(async () => child);
-  assert.ok(nodes.some(n => n.text?.includes("app folder (/)")));
+  assert.ok(nodes.some(n => n.text?.includes("app folder")));
   assert.ok(nodes.some(n => n.text?.includes("No subfolders")));
-  assert.ok(button("In pCloud Drive: /Applications/Test App"));
+  assert.ok(button("/Applications/Test App"));
   const stale = button("Use this folder");
   button("New folder").click();
   stale.click();
@@ -79,8 +81,8 @@ test("an empty app folder offers creation and explicit selection of the created 
   assert.equal(calls.length, 1);
   assert.equal(calls[0].name, "Notes");
   assert.equal(calls[0].parent, root);
-  assert.ok(button("/Notes (ID 124)"));
-  assert.ok(button("In pCloud Drive: /Applications/Test App/Notes"));
+  assert.ok(button("Sync this entire vault with"));
+  assert.ok(button("/Applications/Test App/Notes"));
   button("Use this folder").click();
   assert.deepEqual(await result, child);
 });
@@ -120,4 +122,21 @@ test("a failed creation can be retried and closing ignores a late result", async
   pending.resolve(child);
   await submitted;
   assert.equal(button("Use this folder"), undefined);
+});
+
+test("saved destination and browsed path stay distinct until confirmation", async () => {
+  const { nodes, button, result } = await picker(null, child, [child]);
+  assert.ok(button("Saved sync folder: /Applications/Test App/Notes"));
+  assert.ok(button("Current"));
+  assert.ok(nodes.indexOf(button("Notes")) < nodes.indexOf(button("Use this folder")));
+  const open = nodes.find(node => node.tag === "button" && !node.text);
+  open.click();
+  await tick();
+  assert.ok(button("Current destination"));
+  assert.ok(button("/Applications/Test App/Notes"));
+  button("Test App").click();
+  await tick();
+  assert.ok(button("/Applications/Test App"));
+  button("Cancel").click();
+  assert.equal(await result, undefined);
 });

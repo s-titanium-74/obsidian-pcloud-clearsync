@@ -5,16 +5,37 @@ const load = require("./load.cjs");
 test("debug settings expose independent opt-ins and safely display and copy the current log", async t => {
   const settings = new Map();
   const nodes = [];
+  const doc = {};
   class Element {
+    ownerDocument = doc;
     createEl(tag, options) {
       const node = Object.assign(new Element(), {tag, textContent: options?.text});
+      this.firstElementChild ??= node;
       nodes.push(node);
       return node;
     }
-    empty() { settings.clear(); nodes.length = 0; }
-    setAttribute() {}
+    empty() {
+      settings.clear();
+      nodes.length = 0;
+      doc.activeElement = doc.body;
+      this.scrollTop = 0;
+      if (this.parentElement) this.parentElement.scrollTop = 0;
+    }
+    querySelectorAll(selector) {
+      if (selector === "[aria-label]") return nodes.filter(n => n["aria-label"]);
+      return nodes.filter(n => n.tag === "details" && (selector === "details" || n.open));
+    }
+    contains(node) { return nodes.includes(node); }
+    setAttribute(key, value) {
+      this[key] = value;
+      if (key === "aria-label") nodes.push(this);
+    }
+    getAttribute(key) { return this[key]; }
+    focus() { doc.activeElement = this; }
+    setSelectionRange(start, end) { this.selectionStart = start; this.selectionEnd = end; }
     setText(text) { this.textContent = text; }
   }
+  doc.body = new Element();
   class Setting {
     descEl = new Element();
     toggleEl = new Element();
@@ -31,7 +52,7 @@ test("debug settings expose independent opt-ins and safely display and copy the 
     addToggle(make) { make(this); return this; }
     addDropdown(make) { make(this); return this; }
     addButton(make) { make(this); return this; }
-    addText(make) { make(this); return this; }
+    addText(make) { this.inputEl.tagName = "INPUT"; make(this); return this; }
     setValue(value) { this.value = value; return this; }
     onChange(callback) { this.change = callback; return this; }
     onClick(callback) { this.click = callback; return this; }
@@ -48,7 +69,7 @@ test("debug settings expose independent opt-ins and safely display and copy the 
     debugText: () => log,
     update(values) {
       Object.assign(this.prefs, values);
-      tab.refresh();
+      tab.refreshAfterSave();
     },
   };
   const tab = new ClearSyncSettingTab({}, plugin);
@@ -58,7 +79,27 @@ test("debug settings expose independent opt-ins and safely display and copy the 
   assert.equal(settings.has("Debug log"), false);
   assert.equal(settings.has("Copy debug log"), false);
 
-  settings.get("Debug mode").change(true);
+  const panel = tab.containerEl;
+  panel.parentElement = Object.assign(new Element(), {scrollTop: 125});
+  panel.scrollTop = 350;
+  const details = () => nodes.find(n => n.tag === "details" && n.firstElementChild.textContent === "Diagnostics");
+  details().open = true;
+  const toggle = settings.get("Debug mode");
+  toggle.toggleEl.focus();
+  toggle.change(true);
+  assert.equal(panel.scrollTop, 350);
+  assert.equal(panel.parentElement.scrollTop, 125);
+  assert.equal(doc.activeElement, settings.get("Debug mode").toggleEl);
+  assert.ok(details().open);
+  const field = () => settings.get("Deletion threshold (files)");
+  field().change("123");
+  field().inputEl.focus();
+  field().inputEl.setSelectionRange(1, 2);
+  tab.refreshAfterSave();
+  assert.equal(field().value, "123");
+  assert.equal(doc.activeElement, field().inputEl);
+  assert.equal(doc.activeElement.selectionStart, 1);
+  assert.equal(doc.activeElement.selectionEnd, 2);
   for (const name of ["Trigger and timing notices", "Countdown", "Debug log"]) {
     assert.equal(settings.get(name).value, false);
     settings.get(name).change(true);

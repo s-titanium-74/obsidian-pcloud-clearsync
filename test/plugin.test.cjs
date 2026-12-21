@@ -127,7 +127,7 @@ test("status, settings, cancellation and stale callbacks survive unload and relo
 });
 
 test("folder picker follows nested IDs, scopes settings and excludes credentials", async () => {
-  const {plugin, buttons, context} = fixture();
+  const {plugin, buttons, context, modal} = fixture();
   const tick = () => new Promise(resolve => setImmediate(resolve));
   const login = region => plugin.app.secretStorage.setSecret("", JSON.stringify({
     appKey: plugin.auth.appKey, session: {account: "12", region, token: "fixture-secret"},
@@ -145,7 +145,8 @@ test("folder picker follows nested IDs, scopes settings and excludes credentials
   const done = plugin.choose();
   await tick();
   for (let i = 0; i < 2; i++) {
-    buttons.get("Open")();
+    const list = modal().contentEl.children.find(el => el.children.some(item => item.tag === "button" && !item.text));
+    list.children[0].onclick();
     await tick();
   }
   buttons.get("Use this folder")();
@@ -218,6 +219,23 @@ test("settings group controls, hide inactive timing and policy, and validate num
   const diagnostics = plugin.tab.containerEl.children.find(child =>
     child.tag === "details" && child.children[0].text === "Diagnostics");
   assert.ok(diagnostics.children.find(child => child.tag === "pre"));
+  plugin.onunload();
+});
+
+test("a failed save keeps settings visible during the write and restores the saved value", async () => {
+  const {plugin, notices} = fixture();
+  await plugin.onload();
+  plugin.tab.display();
+  const settings = plugin.tab.containerEl.settings;
+  const toggle = settings.get("Debug mode");
+  const pending = Promise.withResolvers();
+  plugin.saveData = () => pending.promise;
+  const done = plugin.update({debug: true});
+  assert.equal(settings.get("Debug mode"), toggle);
+  pending.reject(new Error("offline"));
+  await done;
+  assert.equal(settings.get("Debug mode").value, false);
+  assert.match(notices.at(-1).message, /Could not save/);
   plugin.onunload();
 });
 

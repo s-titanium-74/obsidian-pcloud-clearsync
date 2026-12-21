@@ -1,4 +1,4 @@
-import { App, Modal, PluginSettingTab, Setting } from "obsidian";
+import { App, Modal, PluginSettingTab, Setting, setIcon } from "obsidian";
 import type ClearSyncPlugin from "./main";
 import { Cloud } from "./cloud";
 import { safeMessage } from "./errors";
@@ -10,7 +10,7 @@ function accountPath(path: string): string {
   return base + (path === "/" ? "" : path);
 }
 
-export function pickRoot(app: App, session: Session, signal: AbortSignal): Promise<Root | undefined> {
+export function pickRoot(app: App, session: Session, signal: AbortSignal, saved?: Root): Promise<Root | undefined> {
   return new Promise(resolve => {
     const stack: Root[] = [];
     const lifetime = new AbortController();
@@ -28,9 +28,9 @@ export function pickRoot(app: App, session: Session, signal: AbortSignal): Promi
         const el = this.contentEl;
         el.empty();
         this.setTitle("New pCloud folder");
-        el.createEl("p", { text: "Create a subfolder in " + accountPath(parent.path) });
-        el.createEl("p", { text: "Creating a folder changes pCloud immediately. Closing this window leaves the folder in place and keeps your current sync settings." });
-        const input = el.createEl("input", { type: "text", placeholder: "Folder name" });
+        el.createDiv({ cls: "pcloud-clearsync-destination", text: "Create in " + accountPath(parent.path) });
+        el.createEl("p", { text: "Creating a folder adds it to pCloud immediately. Your sync folder stays the same until you select “Use this folder”." });
+        const input = el.createEl("input", { type: "text", cls: "pcloud-clearsync-folder-input", placeholder: "Folder name" });
         input.setAttribute("aria-label", "Folder name");
         const status = el.createEl("p");
         status.setAttribute("aria-live", "polite");
@@ -59,6 +59,12 @@ export function pickRoot(app: App, session: Session, signal: AbortSignal): Promi
           b.setCta().setButtonText("Create").setDisabled(true).onClick(submit);
           input.oninput = () => b.setDisabled(input.disabled || !input.value.trim());
         });
+        input.onkeydown = event => {
+          if (event.key === "Enter" && !event.isComposing) {
+            event.preventDefault();
+            void submit();
+          }
+        };
         input.focus();
       }
 
@@ -74,49 +80,87 @@ export function pickRoot(app: App, session: Session, signal: AbortSignal): Promi
         resolve(selected);
       }
 
+      private breadcrumbs(el: HTMLElement, page: number) {
+        const nav = el.createEl("nav", { cls: "pcloud-clearsync-crumbs" });
+        nav.setAttribute("aria-label", "Folder path");
+        stack.forEach((folder, index) => {
+          const name = index === 0 ? (APP_FOLDER_NAME || "App folder") : folder.path.split("/").pop()!;
+          if (index) setIcon(nav.createSpan(), "chevron-right");
+          if (index === stack.length - 1) {
+            nav.createEl("strong", { text: name }).setAttribute("aria-current", "location");
+          } else {
+            const button = nav.createEl("button", { text: name, type: "button" });
+            button.onclick = () => {
+              if (!this.active(page)) return;
+              stack.length = index + 1;
+              void this.list();
+            };
+          }
+        });
+      }
+
       async list() {
         const page = ++this.page;
-        let current = stack[stack.length - 1];
         const el = this.contentEl;
         el.empty();
-        this.setTitle("Choose a pCloud folder");
-        const location = el.createEl("p", { text: current ? current.path + " (ID " + current.id + ")" : "/" });
-        const state = el.createEl("p", { text: "Loading folders…" });
-        let children: Root[] | undefined;
+        this.setTitle("Choose a sync folder");
+        if (saved) {
+          el.createDiv({ cls: "pcloud-clearsync-saved", text: "Saved sync folder: " + accountPath(saved.path) });
+        } else {
+          el.createDiv({ cls: "pcloud-clearsync-saved", text: "Only the pCloud app folder and its subfolders are available." });
+        }
+        const header = el.createDiv({ cls: "pcloud-clearsync-browser" });
+        const state = el.createDiv({ cls: "pcloud-clearsync-saved", text: "Loading folders…" });
+        state.setAttribute("role", "status");
+        let children: Root[];
         try {
-          if (current) {
-            children = await new Cloud(session, current).folders(lifetime.signal);
+          if (stack.length) {
+            children = await new Cloud(session, stack[stack.length - 1]).folders(lifetime.signal);
           } else {
             const discovered = await Cloud.discover(session, lifetime.signal);
             if (!this.active(page)) return;
-            current = discovered.root;
-            stack.push(current);
-            location.setText(current.path + " (ID " + current.id + ")");
+            stack.push(discovered.root);
             children = discovered.children;
           }
         } catch (error) {
           if (!this.active(page)) return;
+          this.breadcrumbs(header, page);
           state.setText(safeMessage(error));
-          new Setting(el).addButton(b => b.setButtonText("Retry").onClick(() => {
+          new Setting(el).addButton(b => b.setButtonText("Cancel").onClick(() => {
+            if (this.active(page)) this.close();
+          })).addButton(b => b.setButtonText("Retry").onClick(() => {
             if (this.active(page)) void this.list();
           }));
+          return;
         }
         if (!this.active(page)) return;
-        if (stack.length > 1) {
-          new Setting(el).addButton(b => b.setButtonText("Up").onClick(() => {
-            if (!this.active(page)) return;
-            stack.pop();
-            void this.list();
-          }));
-        }
-        if (!children) return;
-        state.setText("Only the pCloud app folder (/) and its subfolders are accessible.");
-        el.createEl("p", { text: "In pCloud Drive: " + accountPath(current.path) });
-        if (!children.length) el.createEl("p", { text: "No subfolders here. Create one or choose this folder." });
-        new Setting(el).addButton(b => b.setButtonText("New folder").onClick(() => {
+        const current = stack[stack.length - 1];
+        this.breadcrumbs(header, page);
+        const create = header.createEl("button", { type: "button", text: "New folder" });
+        create.onclick = () => {
           if (this.active(page)) this.newFolder(current);
-        }));
-        el.createEl("p", { text: "The entire vault will sync with the selected location. Choose a disposable test folder." });
+        };
+        state.setText(children.length ? "Open a subfolder to change the destination below." :
+          "No subfolders here. Choose this folder or create a new one.");
+        if (children.length) {
+          const list = el.createDiv({ cls: "pcloud-clearsync-folders" });
+          for (const child of children.sort((a, b) => a.path.localeCompare(b.path))) {
+            const name = child.path.slice(child.path.lastIndexOf("/") + 1);
+            const row = list.createEl("button", { type: "button" });
+            setIcon(row.createSpan(), "folder");
+            row.createSpan({ text: name, cls: "pcloud-clearsync-folder-name" });
+            if (child.id === saved?.id) row.createEl("small", { text: "Current" });
+            setIcon(row.createSpan(), "chevron-right");
+            row.onclick = () => {
+              if (!this.active(page)) return;
+              stack.push(child);
+              void this.list();
+            };
+          }
+        }
+        const target = el.createDiv({ cls: "pcloud-clearsync-destination" });
+        target.createDiv({ text: current.id === saved?.id ? "Current destination" : "Sync this entire vault with" });
+        target.createEl("strong", { text: accountPath(current.path) });
         new Setting(el).addButton(b => b.setButtonText("Cancel").onClick(() => {
           if (this.active(page)) this.close();
         })).addButton(b => b.setCta().setButtonText("Use this folder").onClick(() => {
@@ -124,14 +168,6 @@ export function pickRoot(app: App, session: Session, signal: AbortSignal): Promi
           selected = current;
           this.close();
         }));
-        for (const child of children.sort((a, b) => a.path.localeCompare(b.path))) {
-          new Setting(el).setName(child.path.slice(child.path.lastIndexOf("/") + 1))
-            .addButton(b => b.setButtonText("Open").onClick(() => {
-              if (!this.active(page)) return;
-              stack.push(child);
-              void this.list();
-            }));
-        }
       }
     }
     const picker = new Picker(app);
@@ -143,9 +179,41 @@ export class ClearSyncSettingTab extends PluginSettingTab {
   private visible = false;
   private state?: Setting;
   private debugOutput?: HTMLElement;
+  private readonly drafts = new Map<string, string>();
   constructor(app: App, private readonly pluginRef: ClearSyncPlugin) { super(app, pluginRef); }
-  hide() { this.visible = false; this.debugOutput = undefined; }
+  hide() { this.visible = false; this.debugOutput = undefined; this.drafts.clear(); }
   refresh() { if (this.visible) this.display(); }
+
+  refreshAfterSave() {
+    if (!this.visible) return;
+    const el = this.containerEl;
+    const active = el.ownerDocument?.activeElement;
+    if (!active) return this.display();
+    const focused = el.contains(active) ? active.getAttribute("aria-label") : null;
+    const input = focused && active.tagName === "INPUT" ? active as HTMLInputElement : null;
+    const start = input?.selectionStart;
+    const end = input?.selectionEnd;
+    const opened = new Set(Array.from(el.querySelectorAll("details[open]"), item => item.firstElementChild?.textContent));
+    // Desktop and mobile can scroll different ancestors of the settings tab.
+    const scroll = new Map<HTMLElement, number>();
+    for (let node: HTMLElement | null = el; node; node = node.parentElement) {
+      if (node.scrollTop) scroll.set(node, node.scrollTop);
+    }
+    this.display();
+    el.querySelectorAll("details").forEach(item => {
+      if (opened.has(item.firstElementChild?.textContent)) item.open = true;
+    });
+    if (focused) {
+      const control = Array.from(el.querySelectorAll<HTMLElement>("[aria-label]"))
+        .find(item => item.getAttribute("aria-label") === focused);
+      control?.focus({ preventScroll: true });
+      if (control?.tagName === "INPUT" && start != null && end != null) {
+        (control as HTMLInputElement).setSelectionRange(start, end);
+      }
+    }
+    for (const [node, top] of scroll) node.scrollTop = top;
+  }
+
   refreshState() {
     if (!this.visible) return;
     this.state?.setDesc(this.pluginRef.syncState());
@@ -189,7 +257,7 @@ export class ClearSyncSettingTab extends PluginSettingTab {
       .addButton(b => b.setButtonText("Disconnect").onClick(() => plugin.disconnect()));
     if (connected) {
       new Setting(el).setName("Sync folder").setDesc(root
-        ? "In pCloud Drive: " + accountPath(root.path) + " (ID " + root.id + "). Sync follows the folder ID."
+        ? accountPath(root.path)
         : "Choose or create a folder under " + accountPath("/") + ".")
         .addButton(b => b.setButtonText("Choose").onClick(() => plugin.choose()));
     }
@@ -270,7 +338,6 @@ export class ClearSyncSettingTab extends PluginSettingTab {
       prefs.changeLimit, 1, 10000, changeLimit => void plugin.update({ changeLimit }));
     this.number("Deletion threshold (files)", "Require review when the number of planned deletions reaches the threshold.",
       prefs.deleteLimit, 1, 10000, deleteLimit => void plugin.update({ deleteLimit }));
-    el.createEl("p", { text: "Deleting two or more files and at least a quarter of the previous baseline also requires review." });
 
     el.createEl("p", { text: "Confirmation is always required for two or more deletions affecting at least 25% of previously synced files." });
     new Setting(el).setName("Advanced").setHeading();
@@ -325,13 +392,17 @@ export class ClearSyncSettingTab extends PluginSettingTab {
 
   private number(name: string, description: string, initial: number, min: number, max: number,
       save: (value: number) => void) {
-    let value = String(initial);
+    let value = this.drafts.get(name) ?? String(initial);
+    if (value === String(initial)) this.drafts.delete(name);
     const setting = new Setting(this.containerEl).setName(name)
       .setDesc(description + " " + min + "–" + max + ".");
     setting.addText(input => {
       input.inputEl.setAttribute("aria-label", name);
       input.inputEl.setAttribute("inputmode", "numeric");
-      input.setValue(value).onChange(text => { value = text; });
+      input.setValue(value).onChange(text => {
+        value = text;
+        this.drafts.set(name, text);
+      });
     }).addButton(button => {
       button.buttonEl.setAttribute("aria-label", "Save " + name);
       button.setButtonText("Save").onClick(() => {
