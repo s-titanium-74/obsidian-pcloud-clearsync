@@ -1,8 +1,10 @@
-# Install or update the test plugin
+# Install or update ClearSync
 
 Use a new, disposable vault on Obsidian 1.11.5 or later. Basic sync has passed on Windows and Android. [Device coverage](verification.md#production-client-smoke-tests) is partial. Sync is disabled on iOS. Keep other synchronization services off for this vault.
 
-## Install a test ZIP
+## Install the beta ZIP
+
+Download the ZIP from the [GitHub beta release](https://github.com/s-titanium-74/obsidian-pcloud-clearsync/releases/tag/0.1.0).
 
 1. Extract the ZIP. It contains a folder named `pcloud-clearsync` with `main.js`, `manifest.json` and `styles.css`.
 2. On Windows, open the vault folder in File Explorer. Copy that plugin folder into `.obsidian/plugins/`. Create the plugins directory if needed.

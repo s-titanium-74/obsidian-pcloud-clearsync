@@ -2,9 +2,9 @@
 
 Sync Obsidian notes and attachments between your vault and a dedicated pCloud folder. Review every change or let independent changes sync while you decide how to handle conflicts. Compare text changes, choose which version to keep and restore earlier versions from local backups.
 
-> **Experimental preview.** Use a disposable vault and test account. There is no public release yet. Basic sync has been tested on Windows and Android. Sync is disabled on iOS. See [device results and outstanding checks](docs/verification.md#production-client-smoke-tests) before testing.
+> **0.1.0 Beta.** Use a disposable vault and keep independent backups. Basic sync has been tested on Windows and Android. Sync is disabled on iOS. See [device results and outstanding checks](docs/verification.md#production-client-smoke-tests) before testing.
 
-**Requirements** · Obsidian 1.11.5 or later, a pCloud account and a [configured test build](docs/manual-install.md). The interface is in English.
+**Requirements** · Obsidian 1.11.5 or later, a pCloud account and the [0.1.0 Beta ZIP](https://github.com/s-titanium-74/obsidian-pcloud-clearsync/releases/tag/0.1.0). The interface is in English.
 
 ## Personal use across devices
 
@@ -14,7 +14,7 @@ If another device or app saves a file after ClearSync’s final check but before
 
 ## Try your first sync
 
-[Install the test plugin](docs/manual-install.md) and enable it. Open **Settings → ClearSync for pCloud** and follow **Set up ClearSync**.
+Download the plugin ZIP from the [0.1.0 Beta release](https://github.com/s-titanium-74/obsidian-pcloud-clearsync/releases/tag/0.1.0). [Install the plugin](docs/manual-install.md) and enable it. Open **Settings → ClearSync for pCloud** and follow **Set up ClearSync**.
 
 1. **Connect** to pCloud. Confirm that the consent screen limits access to the dedicated app folder, approve in your browser and return to Obsidian.
 2. **Choose folder** opens automatically after sign-in if the account has no sync folder. Check the suggested path under `/Applications/<app folder>`. You can use a matching folder, create one named after the vault or choose a different location. Closing the picker leaves setup on this step.

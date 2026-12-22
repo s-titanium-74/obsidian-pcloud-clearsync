@@ -1,10 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.1.0 Beta
 
-### 0.1.0 beta candidate
-
-Public release is pending. Basic sync has passed on Windows and Android. See [device coverage](docs/verification.md#production-client-smoke-tests) for outstanding checks.
+Initial GitHub prerelease. Basic sync has passed on Windows and Android. See [device coverage](docs/verification.md#production-client-smoke-tests) for outstanding checks.
 
 Use a disposable vault and sync one device at a time. Concurrent edits can be lost after the final check. After the first review, new installations automatically apply independent changes, including deletions, when sync runs. Select **Manual review** to keep reviewing all changes. See [installation and updates](docs/manual-install.md) and [rollback](docs/release.md#rollback).
 
@@ -21,4 +19,5 @@ Use a disposable vault and sync one device at a time. Concurrent edits can be lo
 - Move existing local files aside with the Obsidian adapter and recover interrupted replacements before scanning.
 - Back up replaced and deleted versions locally and restore separate copies.
 - Require extra confirmation for large changes, validate saved state and stop on failed recovery writes.
+- Accept provider-issued HTTPS download hosts under the pCloud domain with strict hostname validation.
 - Package the plugin script, manifest and stylesheet together. iOS initialization is disabled.
