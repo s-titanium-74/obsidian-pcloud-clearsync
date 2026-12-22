@@ -19,15 +19,17 @@ The maintainer reported successful file sync on Windows and Android using the pr
 
 The Android ZIP was read back after transfer and its three installed files matched the package. ZIP SHA-256 is `d7c8f873d7a8ec28948251793754b3e2357f8b9963082a0748566bd1d23f9643`. Android OS, Obsidian and browser versions, account region and individual trigger types were not recorded.
 
-The tester also confirmed successful sign-in with a newly created pCloud account. The platform, region and exact consent text were not reported for that check. Folder selection and sync on the new account remain unverified.
+The maintainer subsequently confirmed sync with a newly created EU account and reported that the Android setup check passed. The Windows candidate containing the three-step setup guide was installed at `01536c68`. The exact consent text and Android build checksum for these later checks were not recorded.
+
+During revocation testing, sync reported a `listfolder` failure after access was removed. After reauthorization, a download failed with `Unsupported pCloud content host`. Track the content-host fix and device retry in [#80](https://github.com/s-titanium-74/obsidian-pcloud-clearsync/issues/80).
 
 ### Remaining checks
 
 | Area | Still to verify |
 | --- | --- |
-| Production authorization | Independent-account folder access, exact consent scope, denial, cancellation, expiry, retry and rejected access after revocation. Confirm provider polling and redirect behavior. |
+| Production authorization | Exact consent scope, denial, cancellation, expiry and successful sync after reauthorization. Confirm provider polling and redirect behavior. |
 | Device storage | Vault isolation with the current plugin and Android credential protection at rest. A successful restart only shows persistence. |
-| Regional and device coverage | US and EU transfers and nested folder selection on both platforms with the same candidate. |
+| Regional and device coverage | Nested folder selection and regional coverage on both platforms with the same candidate. |
 | Resilience | Interrupted transfers, stale plans, large changes, local replacement recovery and individual trigger timing. Record the results in [#48](https://github.com/s-titanium-74/obsidian-pcloud-clearsync/issues/48). |
 
 ## First setup checks
