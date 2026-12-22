@@ -259,6 +259,7 @@ test("native download uses only exact regional API and validated CDN host; other
   const entry = { fileid: 2, parentfolderid: 1, isfolder: false, name: "a.md", size: 3 };
   const calls = [];
   let host = "ptok2.pcloud.com";
+  let hosts = [host];
   global.fetch = async href => {
     const url = new URL(href);
     assert.equal(url.hostname, "eapi.pcloud.com");
@@ -275,18 +276,35 @@ test("native download uses only exact regional API and validated CDN host; other
       assert.equal(body.get("access_token"), session.token);
       assert.equal(body.get("fileid"), "2");
       assert.equal(body.get("skipfilename"), "1");
-      return { status: 200, json: { result: 0, hosts: [host], path: "/temporary-link" } };
+      return { status: 200, json: { result: 0, hosts, path: "/temporary-link" } };
     }
     assert.deepEqual(params, { url: "https://" + host + "/temporary-link", method: "GET", throw: false });
     return { status: 200, arrayBuffer: Uint8Array.of(1, 2, 3).buffer };
   };
   const cloud = new Cloud(session, { id: 1, path: "/" }, undefined, native);
+  for (host of ["ptok2.pcloud.com", "def4.pcloud.com", "e42.pcloud.com", "node-8.eu.pcloud.com", "EU-42.PCloud.COM"]) {
+    hosts = [host];
+    calls.length = 0;
+    assert.deepEqual(await cloud.read("a.md", signal()), Uint8Array.of(1, 2, 3));
+    assert.deepEqual(calls.map(call => call.method), ["POST", "GET"]);
+  }
+  const rejected = ["ptok2.pcloud.com.attacker.example", "evil-pcloud.com", "pcloud.com",
+    "https://e42.pcloud.com", "e42.pcloud.com:443", "user@e42.pcloud.com", "e42.pcloud.com@evil.example",
+    "e42.pcloud.com/path", "e42.pcloud.com?x=1", "e42.pcloud.com#fragment", "e42.pcloud.com\\path",
+    "e42.pcloud.com\n", "e42.pcloud.com\r", "e42\n.pcloud.com", "-e42.pcloud.com", "e42-.pcloud.com", "e42..pcloud.com",
+    "e_42.pcloud.com", "e42%2epcloud.com", "e42.pcloud.com.", "127.0.0.1", "[::1]",
+    "a".repeat(64) + ".pcloud.com", ("a".repeat(63) + ".").repeat(4) + "pcloud.com", null, 42];
+  for (const invalid of rejected) {
+    hosts = [invalid];
+    calls.length = 0;
+    await assert.rejects(cloud.read("a.md", signal()), { message: "Unsupported pCloud content host." });
+    assert.deepEqual(calls.map(call => call.method), ["POST"]);
+  }
+  host = "e42.pcloud.com";
+  hosts = [...rejected, host];
+  calls.length = 0;
   assert.deepEqual(await cloud.read("a.md", signal()), Uint8Array.of(1, 2, 3));
-  host = "def4.pcloud.com";
-  assert.deepEqual(await cloud.read("a.md", signal()), Uint8Array.of(1, 2, 3));
-  host = "ptok2.pcloud.com.attacker.example";
-  await assert.rejects(cloud.read("a.md", signal()), /Unsupported pCloud content host/);
-  assert.deepEqual(calls.map(call => call.method), ["POST", "GET", "POST", "GET", "POST"]);
+  assert.deepEqual(calls.map(call => call.method), ["POST", "GET"]);
 });
 
 test("native download discards cancellation and timeout results without inspecting content", async () => {

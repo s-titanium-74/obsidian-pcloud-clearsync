@@ -21,6 +21,13 @@ type Metadata = { metadata: Entry };
 const validId = (value: unknown): value is number =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 
+function validContentHost(host: unknown): host is string {
+  return typeof host === "string" && host.length <= 253 &&
+    host.toLowerCase().endsWith(".pcloud.com") &&
+    host.split(".").every(label => label.length > 0 && label.length <= 63 &&
+      !/[^a-z0-9-]/i.test(label) && !label.startsWith("-") && !label.endsWith("-"));
+}
+
 function verifyEntry(entry: Entry, parent: number): void {
   if (!entry || entry.parentfolderid !== parent || entry.isdeleted ||
       typeof entry.name !== "string" || !entry.name || entry.name.includes("/") ||
@@ -186,8 +193,7 @@ export class Cloud implements Store {
         !result.path.startsWith("/") || result.path.startsWith("//") || /[\\\r\n#]/.test(result.path)) {
       throw new ApiError("Invalid pCloud content link.");
     }
-    const host = result.hosts.find(host => typeof host === "string" &&
-      /^(?:c[0-9]+|p-def[0-9]+|e[0-9]+def[0-9]+|ptok[0-9]+|def[0-9]+)\.pcloud\.com$/.test(host));
+    const host = result.hosts.find(validContentHost);
     if (typeof host !== "string") throw new ApiError("Unsupported pCloud content host.");
     const url = "https://" + host + result.path;
     const data = this.nativeDownload
