@@ -2,7 +2,14 @@
 
 ## Unreleased
 
-The current build is for testing. No public release has been approved.
+### 0.1.0 beta candidate
+
+Public release is pending. Basic sync has passed on Windows and Android. See [device coverage](docs/verification.md#production-client-smoke-tests) for outstanding checks.
+
+Use a disposable vault and sync one device at a time. Concurrent edits can be lost after the final check. New installations automatically apply independent changes, including deletions, when sync runs. Select **Manual review** before the first sync to review all changes. See [installation and updates](docs/manual-install.md) and [rollback](docs/release.md#rollback).
+
+- Browse pCloud folders by name and confirm the destination path. Keep the settings scroll position when changing preferences.
+- Reuse recently downloaded content during sync. Uploads checked by metadata are read back on the next scan. A same-size transfer error may go undetected until then.
 
 - Connect a vault to a selected pCloud folder and preview changes on both sides.
 - Review individual files, compare text, defer conflicts or configure automatic policies.

@@ -1,6 +1,6 @@
 # Preview verification and release gates
 
-**Public distribution is on hold.** The local build uses a replaceable test client ID. The app's consent screen and actual access define its permissions. Never use live notes, your primary account or personal attachments for these tests.
+**Public distribution is on hold.** The latest device tests used the production public client ID with a dedicated app folder. The app's consent screen and actual access define its permissions. Never use live notes, your primary account or personal attachments for these tests.
 
 ## Evidence and outstanding checks
 
@@ -8,15 +8,25 @@ The [original PoC](../poc/oauth/README.md) verified direct polling and read-only
 
 Automated tests cover synthetic regional polling, late cancellation, folder selection, planning, stale plans, backup failures, corrupt data, thresholds, interruptions and recovery. The integration test uses a temporary filesystem and simulated pCloud responses. No device result is inferred from it.
 
-| Check on the new build | Windows | Android |
+## Production client smoke tests
+
+The maintainer reported successful file sync on Windows and Android using the production client configured for **Specific folder** access. The tests used disposable vaults. Results below cover the observed workflows only.
+
+| Platform | Build | Evidence |
 | --- | --- | --- |
-| Consent and exact grant with the test key, including a separate account | Pending | Pending |
-| Denial, cancellation, expiry, backgrounding, restart and retry | Pending | Pending |
-| Keychain restart, vault isolation and protection at rest | Pending | Pending |
-| US and EU account access, nested root and content delivery | US app root and download passed. EU and nested roots pending | Pending |
-| First and repeated sync, conflict, deletion, backup and restore | Passed for the cases below | Pending |
-| Interrupted transfer, stale preview, large changes and recovery | Large-deletion confirmation and recovery passed. Interruption and stale preview pending | Pending |
-| Revocation verified by rejected subsequent access | Pending | Pending |
+| Windows | `2f023f56` | US connection, subfolder selection and one applied change. The updated `4f26585e` files were installed later. Reload of that build was not independently confirmed. |
+| Android | `4f26585e` | File sync, sign-in retained after restart, edits reaching Windows, conflict resolution, restoration of a deleted file from backup and automatic sync passed according to the tester. |
+
+The Android ZIP was read back after transfer and its three installed files matched the package. ZIP SHA-256 is `d7c8f873d7a8ec28948251793754b3e2357f8b9963082a0748566bd1d23f9643`. Android OS, Obsidian and browser versions, account region and individual trigger types were not recorded.
+
+### Remaining checks
+
+| Area | Still to verify |
+| --- | --- |
+| Production authorization | Independent account, exact consent scope, denial, cancellation, expiry, retry and rejected access after revocation. Confirm provider polling and redirect behavior. |
+| Device storage | Vault isolation with the current plugin and Android credential protection at rest. A successful restart only shows persistence. |
+| Regional and device coverage | US and EU transfers and nested folder selection on both platforms with the same candidate. |
+| Resilience | Interrupted transfers, stale plans, large changes, local replacement recovery and individual trigger timing. Record the results in [#48](https://github.com/s-titanium-74/obsidian-pcloud-clearsync/issues/48). |
 
 ## Windows preview run
 
@@ -94,4 +104,4 @@ Use the same ZIP and checksum for Windows and Android. Start with a disposable v
 1. Enable the plugin and check for module load errors on each device. Run two previews of unchanged notes with debug logging enabled. Android should read local files again while reusing eligible remote hashes. Windows should reuse local hashes where native metadata has sufficient precision. Repeat after restarting the app.
 2. On Windows, verify a same-size edit with a restored timestamp is detected. Check that a symbolic link to a disposable file stops preview. Remove the test link before continuing. Do not point links at private data.
 3. Enable only the foreground trigger. On Windows check window focus and visibility changes. On Android switch apps and return, checking visibility-based detection. Verify one check per transition after coalescing. Repeat with alternate UI layouts where available. The runtime determines filesystem access and focus handling.
-4. Complete the [replacement checks](#local-replacement-device-checks) on both devices. A mobile layout on desktop exercises the desktop runtime. Real Android verification is still required.
+4. Complete the [replacement checks](#local-replacement-device-checks) on both devices. A mobile layout on desktop exercises the desktop runtime. The Android smoke test did not cover these replacement cases.

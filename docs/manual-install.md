@@ -1,6 +1,6 @@
 # Install or update the test plugin
 
-Use a new, disposable vault on Obsidian 1.11.5 or later. Windows coverage is partial. Android testing is pending. Sync is disabled on iOS. Keep other synchronization services off for this vault.
+Use a new, disposable vault on Obsidian 1.11.5 or later. Basic sync has passed on Windows and Android. [Device coverage](verification.md#production-client-smoke-tests) is partial. Sync is disabled on iOS. Keep other synchronization services off for this vault.
 
 ## Install a test ZIP
 
