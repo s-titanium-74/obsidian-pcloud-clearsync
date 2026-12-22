@@ -49,7 +49,7 @@ test("eligible events persist pending work per root, including while disconnecte
   clean(status, A);
   clean(status, B);
   f.emit("create", "initial.md");
-  assert.equal(status.label(A), "No pending changes observed");
+  assert.equal(status.label(A), "Up to date");
   f.ready();
   for (const [event, path, oldPath] of [
     ["create", "notes/a.md"], ["modify", "notes/a.md"],
@@ -60,7 +60,7 @@ test("eligible events persist pending work per root, including while disconnecte
     assert.match(status.label(A), /Pending/);
     assert.match(status.label(B), /Pending/);
     clean(status, A);
-    assert.equal(status.label(A), "No pending changes observed");
+    assert.equal(status.label(A), "Up to date");
     assert.match(status.label(B), /Pending/);
   }
   f.emit("modify", "private-name.md");
@@ -85,7 +85,7 @@ test("ignored events include both sides of excluded renames and initial layout",
   f.emit("delete", "notes/.clearsync-stage-private");
   f.emit("rename", ".hidden", "VaultSettings");
   assert.equal(f.updates(), old);
-  assert.equal(status.label(A), "No pending changes observed");
+  assert.equal(status.label(A), "Up to date");
   status.stop();
   status.start();
   status.stop();
@@ -108,7 +108,7 @@ test("interrupted, failed, cancelled, and reviewed work remain pending across re
     if (state !== "pending") assert.match(status.label(A), new RegExp(state));
   }
   clean(status);
-  assert.equal(f.create().label(A), "No pending changes observed");
+  assert.equal(f.create().label(A), "Up to date");
 });
 
 test("changes during a sync cannot be cleared by its successful result", () => {
@@ -121,7 +121,7 @@ test("changes during a sync cannot be cleared by its successful result", () => {
   status.finish(A, generation, "clean");
   assert.match(status.label(A), /Pending/);
   clean(status);
-  assert.equal(status.label(A), "No pending changes observed");
+  assert.equal(status.label(A), "Up to date");
 });
 
 test("verified local writes do not dirty their own root but dirty other roots", () => {
@@ -137,7 +137,7 @@ test("verified local writes do not dirty their own root but dirty other roots", 
   f.emit("rename", "notes/download.md", "notes/.clearsync-stage-private");
   status.written("notes/download.md", true);
   status.finish(A, generation, "clean");
-  assert.equal(status.label(A), "No pending changes observed");
+  assert.equal(status.label(A), "Up to date");
   assert.match(status.label(B), /Pending/);
 
   const next = status.begin(A);
@@ -175,7 +175,7 @@ test("storage failure remains safe and unknown data or legacy settings do not im
   f.emit("delete", "secret.md");
   assert.match(f.create().label(A), /Pending/);
   clean(status);
-  assert.equal(f.create().label(A), "No pending changes observed");
+  assert.equal(f.create().label(A), "Up to date");
 });
 
 test("ribbon state reflects the status and silent adapter mutations dirty other roots", () => {

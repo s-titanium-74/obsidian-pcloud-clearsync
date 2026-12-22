@@ -297,3 +297,42 @@ test("manual apply reports editing deferrals and keeps the result visible", asyn
   button("Close").onclick();
   await done;
 });
+
+test("first review only confirms a successful plan without pending decisions", async () => {
+  for (const kind of ["matching", "cancel", "defer", "failed", "upload"]) {
+    const {showSync, button, nodes} = setup();
+    const reports = [];
+    let applied = 0;
+    const matched = kind === "matching";
+    const engine = {
+      preview: async () => ({large:false, baselineSize:0, steps:[
+        {path:"note.md", local:version, remote:matched ? version : undefined, action:matched ? "skip" : "upload"},
+      ]}),
+      apply: async () => {
+        applied++;
+        if (kind === "failed") throw Error("failed");
+        return 0;
+      },
+    };
+    const done = showSync({}, {id:1, path:"/test"}, engine, options, new AbortController().signal,
+      (_, outcome, reviewed) => reports.push({outcome, reviewed}), true);
+    await tick();
+    assert.equal(applied, 0);
+    assert.ok(!reports.at(-1).reviewed);
+    if (kind === "cancel") {
+      button("Cancel").onclick();
+    } else {
+      if (kind === "defer") {
+        const choice = nodes.find(n => n.tag === "select");
+        choice.value = "defer";
+        choice.onchange();
+      }
+      button(matched ? "Finish setup" : "Apply plan").onclick();
+      await tick();
+      button("Close").onclick();
+    }
+    await done;
+    assert.equal(applied, kind === "cancel" ? 0 : 1);
+    assert.equal(reports.some(r => r.reviewed && r.outcome === "clean"), matched || kind === "upload");
+  }
+});
