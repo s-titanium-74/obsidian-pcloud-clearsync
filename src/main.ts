@@ -19,6 +19,7 @@ import { schedule, type Trigger } from "./triggers";
 interface Preferences extends SyncOptions, Triggers, DebugOptions {
   roots: Record<string, Root>;
   results: Record<string, string>;
+  setupComplete: Record<string, true>;
 }
 
 function identity(session: Session) {
@@ -48,7 +49,7 @@ function preferences(data: Partial<Preferences> | null): Preferences {
     delay: Number.isInteger(delay) && delay >= 1 && delay <= 3600 ? delay : 0,
     interval: Number.isInteger(interval) && interval >= 1 && interval <= 1440 ? interval : 0,
     days: Number.isInteger(days) && days >= 1 && days <= 3650 ? days : 30,
-    preferLocal: data?.preferLocal === true, roots: {}, results: {},
+    preferLocal: data?.preferLocal === true, roots: {}, results: {}, setupComplete: {},
   };
   for (const [key, root] of Object.entries(data?.roots ?? {})) {
     if (/^[a-zA-Z0-9_-]{0,128}:(EU|US)-\d+$/.test(key) && Number.isSafeInteger(root?.id) && root.id >= 0 &&
@@ -58,6 +59,9 @@ function preferences(data: Partial<Preferences> | null): Preferences {
   }
   for (const [key, result] of Object.entries(data?.results ?? {})) {
     if (/^[a-zA-Z0-9_-]{0,128}:(EU|US)-\d+-\d+$/.test(key) && typeof result === "string") settings.results[key] = result;
+  }
+  for (const [key, complete] of Object.entries(data?.setupComplete ?? {})) {
+    if (/^[a-zA-Z0-9_-]{0,128}:(EU|US)-\d+-\d+$/.test(key) && complete === true) settings.setupComplete[key] = true;
   }
   return settings;
 }
@@ -104,7 +108,11 @@ export default class ClearSyncPlugin extends Plugin {
     try {
       const scope = this.activeScope();
       if (expected && expected !== scope) return;
-      if (!scope) return this.notify(this.status());
+      if (!scope) {
+        if (this.auth.session()) void this.choose();
+        else void this.connect();
+        return;
+      }
       void this.runSync("review");
     } catch (error) { this.notify(safeMessage(error)); }
   }
@@ -157,7 +165,11 @@ export default class ClearSyncPlugin extends Plugin {
         }
       });
     } else {
-      this.indicator = this.addRibbonIcon("cloud", "ClearSync status", showStatus);
+      this.indicator = this.addRibbonIcon("cloud", "ClearSync status", () => {
+        if (life.signal.aborted) return;
+        if (this.setupStep()) this.openReview();
+        else showStatus();
+      });
     }
     this.tracker.start();
     this.refreshIndicator();
@@ -212,6 +224,16 @@ export default class ClearSyncPlugin extends Plugin {
 
   root(session: Session) { return this.prefs.roots[identity(session)]; }
 
+  setupStep(): 1 | 2 | 3 | null {
+    try {
+      const session = this.auth.session();
+      if (!session) return 1;
+      const root = this.root(session);
+      if (!root) return 2;
+      return this.prefs.setupComplete[identity(session) + "-" + root.id] ? null : 3;
+    } catch { return null; }
+  }
+
   private activeScope() {
     const session = this.auth.session();
     const root = session && this.root(session);
@@ -228,11 +250,12 @@ export default class ClearSyncPlugin extends Plugin {
     if (this.busy === "Sync" || this.busy === "Scheduled sync") return "Sync in progress";
     try {
       const session = this.auth.session();
-      if (!session) return "Disconnected";
+      if (!session) return "Connect to pCloud";
       const root = this.root(session);
-      if (!root) return "Choose a folder";
+      if (!root) return "Choose a sync folder";
       const scope = identity(session) + "-" + root.id;
       if (this.reviewSummary?.scope === scope) return "Pending · " + this.reviewSummary.text;
+      if (!this.prefs.setupComplete[scope]) return "Ready for first sync";
       return this.tracker.label(scope);
     } catch { return "Status unavailable"; }
   }
@@ -244,7 +267,7 @@ export default class ClearSyncPlugin extends Plugin {
       const countdown = this.busy ? "" : this.debug.countdown();
       const suffix = countdown && this.reviewSummary ? " · " + state : "";
       this.indicator.setText("ClearSync · " + (countdown || state) + suffix);
-      this.indicator.setAttribute("title", state + " · Click to review changes");
+      this.indicator.setAttribute("title", state + (this.setupStep() ? " · Continue setup" : " · Click to review changes"));
     } else {
       this.indicator.setAttribute("aria-label", "ClearSync · " + state);
       let icon = "cloud";
@@ -323,10 +346,15 @@ export default class ClearSyncPlugin extends Plugin {
 
   connect() {
     return this.run("Approve access in the browser, then return to Obsidian", async signal => {
-      await this.auth.connect(signal);
+      const session = await this.auth.connect(signal);
+      if (signal.aborted) return;
       this.clearReview();
       this.resetScans();
-      this.notify(this.status());
+      if (!this.root(session)) {
+        this.busy = "Choosing folder";
+        this.tab.refresh();
+        await this.selectFolder(session, signal);
+      } else this.notify(this.status());
     });
   }
 
@@ -346,14 +374,17 @@ export default class ClearSyncPlugin extends Plugin {
   }
 
   choose() {
-    return this.run("Choosing folder", async signal => {
-      const session = this.session();
-      const root = await pickRoot(this.app, session, signal, this.root(session));
-      if (!root || signal.aborted) return;
-      await this.persist({ ...this.prefs, roots: { ...this.prefs.roots, [identity(session)]: root } });
-      this.clearReview();
-      this.resetScans();
-    }, true);
+    return this.run("Choosing folder", signal => this.selectFolder(this.session(), signal), true);
+  }
+
+  private async selectFolder(session: Session, signal: AbortSignal) {
+    const saved = this.root(session);
+    const root = await pickRoot(this.app, session, signal, saved, saved ? undefined : this.app.vault.getName());
+    if (!root || signal.aborted) return;
+    await this.persist({ ...this.prefs, roots: { ...this.prefs.roots, [identity(session)]: root } });
+    this.clearReview();
+    this.resetScans();
+    if (this.setupStep() === 3) this.notify("Folder selected. Preview your first sync in ClearSync settings.");
   }
 
   sync(history = false) {
@@ -390,7 +421,9 @@ export default class ClearSyncPlugin extends Plugin {
       const maps = this.scans;
       const local = new Local(this.app, this.tracker, maps.local);
       const cloud = new Cloud(session, root, path => local.excludes(path), requestUrl, maps.remote);
-      const options = reviewOnly ? { ...this.prefs, mode: "manual" as const } : this.prefs;
+      // Scheduled checks may preview, but cannot complete setup or mutate files.
+      const first = !this.prefs.setupComplete[scope];
+      const options = first || reviewOnly ? { ...this.prefs, mode: "manual" as const } : this.prefs;
       let summary = summarize([]);
       const engine = new Engine(local, cloud, archive, options, async (scanSignal, steps) => {
         await saveScans(this.app, maps, scanSignal);
@@ -408,7 +441,9 @@ export default class ClearSyncPlugin extends Plugin {
       let outcome: SyncOutcome = "cancelled";
       let last = "";
       let reported = false;
-      const report = (message: string, state: SyncOutcome) => {
+      let confirmed = false;
+      const report = (message: string, state: SyncOutcome, reviewed = false) => {
+        confirmed = reviewed && state === "clean";
         outcome = state;
         last = new Date().toISOString() + " " + message;
         if (signal.aborted || this.lifetime.signal.aborted) return;
@@ -435,14 +470,18 @@ export default class ClearSyncPlugin extends Plugin {
           const review = await prepare(engine, options, signal, () => {});
           report(review.status, reviewOutcome(review));
         } else {
-          await showSync(this.app, root, engine, options, signal, report);
+          await showSync(this.app, root, engine, options, signal, report, first);
         }
       } catch (error) {
         report(signal.aborted ? "Sync cancelled." : safeMessage(error), signal.aborted ? "cancelled" : "failed");
       } finally {
         if (signal.aborted && !this.lifetime.signal.aborted) this.debug.record("Operation cancelled", true);
         tracker.finish(scope, generation, outcome);
-        if (last && !signal.aborted) await this.persist({ ...this.prefs, results: { ...this.prefs.results, [scope]: last } });
+        if (last && !signal.aborted) {
+          const setupComplete = { ...this.prefs.setupComplete };
+          if (first && !scheduled && confirmed) setupComplete[scope] = true;
+          await this.persist({ ...this.prefs, setupComplete, results: { ...this.prefs.results, [scope]: last } });
+        }
       }
     });
   }

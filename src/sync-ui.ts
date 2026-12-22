@@ -131,8 +131,8 @@ function renderComparison(pane: HTMLElement, local: string, remote: string): voi
 }
 
 function renderReview(dialog: OperationModal, engine: Engine, plan: Plan, choices: Map<string, Choice>,
-  options: SyncOptions, status: HTMLElement, cancel: HTMLButtonElement, result: (status: string, outcome: SyncOutcome) => void,
-  progress: (p: Progress) => void): void {
+  options: SyncOptions, status: HTMLElement, cancel: HTMLButtonElement, result: (status: string, outcome: SyncOutcome, reviewed?: boolean) => void,
+  progress: (p: Progress) => void, first = false): void {
   const signal = dialog.controller.signal;
   const controls: Array<HTMLSelectElement | HTMLButtonElement> = [];
   const conflicts = plan.steps.filter(step => step.conflict && step.local && step.remote);
@@ -145,7 +145,7 @@ function renderReview(dialog: OperationModal, engine: Engine, plan: Plan, choice
   const confirmLabel = dialog.contentEl.createEl("label");
   const confirm = confirmLabel.createEl("input", { type: "checkbox" });
   confirmLabel.createSpan({ text: " I confirm this large sync." });
-  const apply = dialog.contentEl.createEl("button", { text: "Apply plan" });
+  const apply = dialog.contentEl.createEl("button", { text: first && plan.steps.every(step => step.action === "skip") ? "Finish setup" : "Apply plan" });
   let busy = false;
   let finished = false;
   let large = false;
@@ -268,7 +268,7 @@ function renderReview(dialog: OperationModal, engine: Engine, plan: Plan, choice
         const deferred = held + plan.steps.filter(step => choices.get(step.path) === "defer").length;
         const message = held ? `Pending changes: ${deferred}.` + deferredMessage(held) :
           deferred ? `Sync completed with ${deferred} deferred changes pending.` : "Sync completed.";
-        result(message, deferred ? "pending" : "clean");
+        result(message, deferred ? "pending" : "clean", true);
         if (dialog.active) status.setText(message);
         if (!deferred) dialog.closeAfterSuccess();
       } catch (error) {
@@ -284,7 +284,7 @@ function renderReview(dialog: OperationModal, engine: Engine, plan: Plan, choice
 }
 
 export async function showSync(app: App, root: Root, engine: Engine, options: SyncOptions,
-  signal: AbortSignal, result: (status: string, outcome: SyncOutcome) => void): Promise<void> {
+  signal: AbortSignal, result: (status: string, outcome: SyncOutcome, reviewed?: boolean) => void, first = false): Promise<void> {
   const modal = new OperationModal(app, signal, dialog => {
     dialog.titleEl.setText("Sync");
     dialog.contentEl.createEl("p", { text: `pCloud folder: ${root.path}` });
@@ -309,9 +309,17 @@ export async function showSync(app: App, root: Root, engine: Engine, options: Sy
           dialog.closeAfterSuccess();
           return;
         }
+        if (first && review.plan.steps.length === 0) {
+          const message = "No files to sync. Setup complete.";
+          result(message, "clean", true);
+          status.setText(message);
+          cancel.setText("Close");
+          dialog.closeAfterSuccess();
+          return;
+        }
         dialog.titleEl.setText("Review sync plan");
         result(review.status, reviewOutcome(review));
-        renderReview(dialog, engine, review.plan, review.choices, options, status, cancel, result, progress);
+        renderReview(dialog, engine, review.plan, review.choices, options, status, cancel, result, progress, first);
       } catch (error) {
         const message = operationSignal.aborted ? "Sync cancelled." : safeMessage(error);
         result(message, operationSignal.aborted ? "cancelled" : "failed");

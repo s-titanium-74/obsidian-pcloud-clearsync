@@ -14,7 +14,13 @@ For updates, disable the plugin, replace all three files together and enable it 
 
 ## Choose a sync folder
 
-Open **Settings → ClearSync for pCloud → Sync folder → Choose**. The picker starts at the dedicated app folder, even when a subfolder is already selected.
+After connecting, ClearSync opens the picker if you still need a sync folder. To resume, choose **Choose folder** in **Set up ClearSync**. A suggested folder uses the vault name directly inside the dedicated pCloud app folder.
+
+- **Create and use this folder** creates the suggested folder in pCloud and selects it. This action is separate from applying the first sync.
+- **Use existing folder** selects the matching folder. Check its path carefully if several devices use similar vault names.
+- **Choose another folder** opens the full picker. If ClearSync cannot safely suggest a name, use the full picker instead.
+
+To change an existing destination, open **Settings → ClearSync for pCloud → Sync folder → Choose**. The full picker starts at the dedicated app folder, even when a subfolder is already selected.
 
 1. Check **Saved sync folder** at the top. A **Current** label identifies that folder when it appears in the list.
 2. Click or tap a folder row to open it. Select a name in the path above the list to go back to that level.

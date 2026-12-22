@@ -6,11 +6,13 @@ The sync command and the optional triggers use the same planner, scoped history 
 
 The settings tab groups connection, sync, automatic timing, backup usage and recovery, safety and advanced information. The collapsed diagnostics summary omits credentials, account identifiers, paths and note contents. The plugin interface is in English.
 
-On desktop, click the ClearSync status bar item to open a fresh review. You can also focus it and press Enter or Space. The review requires **Apply plan** even in automatic modes. The **Sync** command and **Sync now** button still use the configured application mode. On Android, the ribbon icon shows status. The **Show status** command reports the connection, selected folder and last run. The settings tab shows local backup usage for the current folder, including staging payloads counted against the 1 GiB limit.
+During **Set up ClearSync**, the desktop status bar and mobile ribbon take you to the next step. **Connect to pCloud** starts authorization. **Choose a sync folder** opens the picker. **Ready for first sync** opens the first review.
+
+After setup, click the desktop status bar item to open a fresh review. You can also focus it and press Enter or Space. The review requires **Apply plan** even in automatic modes. The **Sync** command and **Sync now** button still use the configured application mode. On Android, the ribbon icon shows status. The **Show status** command reports the connection, selected folder and last run. The settings tab shows local backup usage for the current folder, including staging payloads counted against the 1 GiB limit.
 
 - **Sync status unknown** means this scope has no recorded check. Run a sync to check both sides.
 - **Pending** can indicate an observed local change, a deferred decision, a failure or an interrupted run. Inspect the last result and start a new preview in manual review mode.
-- **No pending changes observed** means the last scan or completed run found no remaining differences and ClearSync has seen no subsequent eligible changes. Remote edits, changes while Obsidian was closed and missed events require another scan to detect.
+- **Up to date** means the last scan or completed run found no remaining differences and ClearSync has seen no subsequent eligible changes. Remote edits, changes while Obsidian was closed and missed events require another scan to detect.
 
 ClearSync records a change counter and per-scope state in vault-local storage on this device. The marker contains no note contents, filenames or tokens. Switching sync folders keeps their status separate. Restore operations can create new work. Late file notifications may conservatively mark a completed transfer as pending. If local storage is unavailable the marker may not survive a restart. The indicator never replaces a full scan.
 
@@ -40,7 +42,9 @@ The log omits filenames, paths, account identifiers, credentials, note content a
 
 ## Application modes
 
-New installations default to automatic non-conflict mode. Existing installations that have saved settings retain manual review until the user changes their mode.
+The first sync for each account and destination requires review. Automatic triggers cannot apply a plan or finish setup. Open **Preview first sync** and use **Apply plan** to establish the baseline. If all files already match, choose **Finish setup** to save the baseline. If both sides are empty, opening the first preview is enough. If you cancel or defer changes, return to setup to finish the review.
+
+After setup, new installations default to **Automatic non-conflicts**.
 
 | Mode | Behavior |
 | --- | --- |

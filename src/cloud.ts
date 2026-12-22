@@ -123,12 +123,35 @@ export class Cloud implements Store {
       .map(entry => ({ id: entry.folderid!, path: root.path.replace(/\/$/, "") + "/" + entry.name }));
   }
 
-  static async discover(session: Session, signal: AbortSignal): Promise<{ root: Root; children: Root[] }> {
+  private static validateFolderName(name: string) {
+    if (name.includes("/") || name.trim() !== name || excluded(name)) {
+      throw new ApiError("Enter one visible folder name without surrounding spaces or slashes.");
+    }
+    validatePath(name);
+  }
+
+  static async discover(session: Session, signal: AbortSignal, vaultName?: string):
+    Promise<{ root: Root; children: Root[]; suggestion?: { name: string; existing?: Root } }> {
     const cloud = new Cloud(session, { id: 0, path: "/" });
     // For an app-folder grant pCloud resolves the virtual root to its real folder ID.
     const listing = await cloud.listFolder(0, signal, true);
     const root = { id: listing.id, path: "/" };
-    return { root, children: Cloud.childFolders(root, listing.contents) };
+    const children = Cloud.childFolders(root, listing.contents);
+    if (vaultName) {
+      // The complete listing also catches files and case aliases hidden from the picker.
+      try {
+        Cloud.validateFolderName(vaultName);
+        const match = cloud.find(listing.contents, vaultName);
+        if (!match) return { root, children, suggestion: { name: vaultName } };
+        if (match.isfolder && match.folderid && match.folderid !== root.id) {
+          const existing = { id: match.folderid, path: "/" + vaultName };
+          return { root, children, suggestion: { name: vaultName, existing } };
+        }
+      } catch {
+        // An unsafe name or ambiguous match must leave manual navigation available.
+      }
+    }
+    return { root, children };
   }
 
   async folders(signal: AbortSignal): Promise<Root[]> {
@@ -137,10 +160,7 @@ export class Cloud implements Store {
 
   async createFolder(name: string, signal: AbortSignal): Promise<Root> {
     checkSignal(signal);
-    if (name.includes("/") || name.trim() !== name || excluded(name)) {
-      throw new ApiError("Enter one visible folder name without surrounding spaces or slashes.");
-    }
-    validatePath(name);
+    Cloud.validateFolderName(name);
     const parent = this.root.id;
     if (this.find(await this.list(parent, signal), name)) {
       throw new ApiError("This name is already in use. Open the existing folder or choose another name.");

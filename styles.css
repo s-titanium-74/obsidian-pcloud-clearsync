@@ -248,3 +248,83 @@
 .pcloud-clearsync-folder-input {
   width: 100%;
 }
+
+.pcloud-clearsync-suggestion {
+  display: grid;
+  gap: 0.6em;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.pcloud-clearsync-suggestion button {
+  min-height: 40px;
+  height: auto;
+  padding: 0.6em;
+  white-space: normal;
+}
+
+.pcloud-clearsync-setup {
+  margin-block: 0.5em 1.25em;
+  padding: 1em;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m);
+  background: var(--background-secondary);
+  overflow-wrap: anywhere;
+}
+
+.pcloud-clearsync-setup header,
+.pcloud-clearsync-setup li {
+  display: flex;
+  align-items: center;
+  gap: 0.6em;
+}
+
+.pcloud-clearsync-setup header {
+  flex-wrap: wrap;
+  justify-content: space-between;
+}
+
+.pcloud-clearsync-setup ol {
+  display: grid;
+  gap: 0.4em;
+  padding: 0;
+  margin-block: 1em;
+  list-style: none;
+}
+
+.pcloud-clearsync-setup li,
+.pcloud-clearsync-setup small,
+.pcloud-clearsync-setup p {
+  font-size: var(--font-ui-small);
+  color: var(--text-muted);
+}
+
+.pcloud-clearsync-setup li > span:first-child {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 1.6em;
+  height: 1.6em;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 50%;
+}
+
+.pcloud-clearsync-setup li[aria-current] {
+  color: var(--text-normal);
+  font-weight: var(--font-semibold);
+}
+
+.pcloud-clearsync-setup li[aria-current] > span:first-child {
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+  border-color: transparent;
+}
+
+.pcloud-clearsync-setup li[aria-label] > span:first-child {
+  color: var(--text-success);
+}
+
+.pcloud-clearsync-setup .setting-item {
+  border: 0;
+  padding: 0;
+  margin-top: 1em;
+}

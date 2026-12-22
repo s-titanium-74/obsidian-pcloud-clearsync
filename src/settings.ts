@@ -10,7 +10,7 @@ function accountPath(path: string): string {
   return base + (path === "/" ? "" : path);
 }
 
-export function pickRoot(app: App, session: Session, signal: AbortSignal, saved?: Root): Promise<Root | undefined> {
+export function pickRoot(app: App, session: Session, signal: AbortSignal, saved?: Root, vaultName?: string): Promise<Root | undefined> {
   return new Promise(resolve => {
     const stack: Root[] = [];
     const lifetime = new AbortController();
@@ -21,6 +21,46 @@ export function pickRoot(app: App, session: Session, signal: AbortSignal, saved?
 
       private active(page: number) {
         return !lifetime.signal.aborted && this.page === page;
+      }
+
+      private suggest(page: number, parent: Root, name: string, existing?: Root) {
+        const el = this.contentEl;
+        el.empty();
+        this.setTitle("Choose a sync folder");
+        const target = el.createDiv({ cls: "pcloud-clearsync-destination" });
+        target.createDiv({ text: "Suggested folder" });
+        target.createEl("strong", { text: accountPath("/" + name) });
+        el.createEl("p", { text: existing
+          ? "This folder already exists in pCloud. Choose it if it belongs to this vault."
+          : "Create a folder in pCloud with the same name as this vault." });
+        el.createDiv({ cls: "pcloud-clearsync-saved", text: "You’ll review changes before the first sync." });
+        const status = el.createEl("p");
+        status.setAttribute("role", "status");
+        const actions = el.createDiv({ cls: "pcloud-clearsync-suggestion" });
+        const confirm = actions.createEl("button", {
+          type: "button", cls: "mod-cta", text: existing ? "Use existing folder" : "Create and use this folder",
+        });
+        const browse = actions.createEl("button", { type: "button", text: "Choose another folder" });
+        const cancel = actions.createEl("button", { type: "button", text: "Cancel" });
+        cancel.onclick = () => { if (this.active(page)) this.close(); };
+        browse.onclick = () => {
+          if (this.active(page) && !browse.disabled) void this.list();
+        };
+        confirm.onclick = async () => {
+          if (!this.active(page) || confirm.disabled) return;
+          confirm.disabled = browse.disabled = true;
+          if (!existing) status.setText("Creating folder…");
+          try {
+            const folder = existing ?? await new Cloud(session, parent).createFolder(name, lifetime.signal);
+            if (!this.active(page)) return;
+            selected = folder;
+            this.close();
+          } catch (error) {
+            if (!this.active(page)) return;
+            status.setText(safeMessage(error));
+            confirm.disabled = browse.disabled = false;
+          }
+        };
       }
 
       private newFolder(parent: Root) {
@@ -117,9 +157,13 @@ export function pickRoot(app: App, session: Session, signal: AbortSignal, saved?
           if (stack.length) {
             children = await new Cloud(session, stack[stack.length - 1]).folders(lifetime.signal);
           } else {
-            const discovered = await Cloud.discover(session, lifetime.signal);
+            const discovered = await Cloud.discover(session, lifetime.signal, saved ? undefined : vaultName);
             if (!this.active(page)) return;
             stack.push(discovered.root);
+            if (discovered.suggestion) {
+              this.suggest(page, discovered.root, discovered.suggestion.name, discovered.suggestion.existing);
+              return;
+            }
             children = discovered.children;
           }
         } catch (error) {
@@ -223,6 +267,38 @@ export class ClearSyncSettingTab extends PluginSettingTab {
     }
   }
 
+  private setupGuide(step: 1 | 2 | 3, root?: Root) {
+    const plugin = this.pluginRef;
+    const card = this.containerEl.createEl("section", { cls: "pcloud-clearsync-setup" });
+    card.setAttribute("aria-label", "Set up ClearSync");
+    const header = card.createEl("header");
+    header.createEl("strong", { text: "Set up ClearSync" });
+    header.createEl("small", { text: "Step " + step + " of 3" });
+    const list = card.createEl("ol");
+    const labels = ["Connect to pCloud", "Choose a sync folder", "Run your first sync"];
+    labels.forEach((text, index) => {
+      const done = index + 1 < step;
+      const item = list.createEl("li");
+      if (index + 1 === step) item.setAttribute("aria-current", "step");
+      item.createSpan({ text: done ? "✓" : String(index + 1) }).setAttribute("aria-hidden", "true");
+      item.createSpan({ text });
+      if (done) item.setAttribute("aria-label", text + " (completed)");
+    });
+    const guidance = step === 1
+      ? (APP_KEY ? "Approve access to the dedicated app folder in your browser." : "Install a configured build to connect.")
+      : step === 2
+        ? "Choose or create a folder in pCloud before syncing this vault."
+        : "Review changes before applying them. Your selected mode takes effect after the first sync.";
+    card.createEl("p", { text: guidance });
+    if (step === 3 && root) card.createEl("strong", { text: accountPath(root.path) });
+    new Setting(card).addButton(button => {
+      button.setCta();
+      if (step === 1) button.setButtonText("Connect").setDisabled(!APP_KEY).onClick(() => plugin.connect());
+      else if (step === 2) button.setButtonText("Choose folder").onClick(() => plugin.choose());
+      else button.setButtonText("Preview first sync").onClick(() => plugin.sync());
+    });
+  }
+
   display() {
     this.visible = true;
     const el = this.containerEl;
@@ -248,14 +324,18 @@ export class ClearSyncSettingTab extends PluginSettingTab {
       root = session ? plugin.root(session) : undefined;
     } catch { /* Status above explains the failure. */ }
 
+    const step = plugin.setupStep();
+    if (step) this.setupGuide(step, root);
     new Setting(el).setName("Connection").setHeading();
-    new Setting(el).setName("pCloud")
+    const account = new Setting(el).setName("pCloud")
       .setDesc(connection + (APP_KEY ? " Test vaults only. Review permissions before approving access." :
-        " This build has no public app key. Install a configured build to connect."))
-      .addButton(b => b.setButtonText(connected ? "Reauthorize" : "Connect").setDisabled(!APP_KEY)
+        " This build has no public app key. Install a configured build to connect."));
+    if (step !== 1) {
+      account.addButton(b => b.setButtonText(connected ? "Reauthorize" : "Connect").setDisabled(!APP_KEY)
         .onClick(() => plugin.connect()))
-      .addButton(b => b.setButtonText("Disconnect").onClick(() => plugin.disconnect()));
-    if (connected) {
+        .addButton(b => b.setButtonText("Disconnect").onClick(() => plugin.disconnect()));
+    }
+    if (connected && step !== 2) {
       new Setting(el).setName("Sync folder").setDesc(root
         ? accountPath(root.path)
         : "Choose or create a folder under " + accountPath("/") + ".")
@@ -264,10 +344,11 @@ export class ClearSyncSettingTab extends PluginSettingTab {
 
     new Setting(el).setName("Sync").setHeading();
     if (root) new Setting(el).setName("Last result").setDesc(plugin.lastResult());
-    new Setting(el).setName("Sync now").setDesc("Run a sync using the selected application mode.")
+    if (!step) new Setting(el).setName("Sync now").setDesc("Run a sync using the selected application mode.")
       .addButton(b => b.setCta().setButtonText("Sync").setDisabled(!root).onClick(() => plugin.sync()));
     new Setting(el).setName("Application mode")
-      .setDesc("Choose how sync plans are applied. Large runs always require review.")
+      .setDesc(step ? "Applies after your first sync. Large runs always require review."
+        : "Choose how sync plans are applied. Large runs always require review.")
       .addDropdown(dropdown => {
         dropdown.selectEl.setAttribute("aria-label", "Application mode");
         dropdown.addOptions({

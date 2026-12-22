@@ -5,14 +5,17 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
 const root = { id: 123, path: "/" };
 const child = { id: 124, path: "/Notes" };
 
-async function picker(create, saved, children = []) {
+async function picker(create, saved, children = [], vaultName) {
   const nodes = [];
   const calls = [];
   const controller = new AbortController();
   class Cloud {
     constructor(_, parent) { this.parent = parent; }
-    static async discover() { return { root, children }; }
-    async folders() { return this.parent === root && calls.length ? [child] : []; }
+    static async discover(_, signal, suggested) {
+      const existing = children.find(item => item.path === "/" + suggested);
+      return { root, children, suggestion: suggested && { name: suggested, existing } };
+    }
+    async folders() { return this.parent === root ? (calls.length ? [child] : children) : []; }
     createFolder(name, signal) {
       calls.push({ parent: this.parent, name, signal });
       return create();
@@ -54,7 +57,7 @@ async function picker(create, saved, children = []) {
   const {pickRoot} = load("settings", {
     obsidian: { Modal, Setting, setIcon() {}, PluginSettingTab: class {} }, "./cloud": { Cloud }, "./key": {APP_FOLDER_NAME:"Test App"},
   });
-  const result = pickRoot({}, {}, controller.signal, saved);
+  const result = pickRoot({}, {}, controller.signal, saved, vaultName);
   await tick();
   const button = text => nodes.find(n => n.text === text);
   const type = value => {
@@ -139,4 +142,86 @@ test("saved destination and browsed path stay distinct until confirmation", asyn
   assert.ok(button("/Applications/Test App"));
   button("Cancel").click();
   assert.equal(await result, undefined);
+});
+
+test("suggestion creates a vault folder only once after explicit confirmation", async () => {
+  const {button, calls, result} = await picker(async () => child, undefined, [], "Notes");
+  assert.ok(button("/Applications/Test App/Notes"));
+  assert.equal(calls.length, 0);
+  const confirm = button("Create and use this folder").click;
+  await Promise.all([confirm(), confirm()]);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].parent, root);
+  assert.equal(calls[0].name, "Notes");
+  assert.deepEqual(await result, child);
+});
+
+test("exact match can be selected without creating or opening it", async () => {
+  const {button, calls, result} = await picker(null, undefined, [child], "Notes");
+  assert.equal(button("Create and use this folder"), undefined);
+  await button("Use existing folder").click();
+  assert.deepEqual(await result, child);
+  assert.equal(calls.length, 0);
+});
+
+test("manual browsing dismisses the suggestion and invalidates its callbacks", async () => {
+  const {button, calls, result} = await picker(null, undefined, [child], "Work");
+  const stale = button("Create and use this folder").click;
+  button("Choose another folder").click();
+  await tick();
+  await stale();
+  assert.equal(calls.length, 0);
+  assert.ok(button("Notes"));
+  button("Cancel").click();
+  assert.equal(await result, undefined);
+
+  const saved = await picker(null, child, [child], "Notes");
+  assert.equal(saved.button("Suggested folder"), undefined);
+  saved.button("Cancel").click();
+});
+
+test("failed suggestion can retry and cancellation ignores late creation", async () => {
+  const pending = Promise.withResolvers();
+  let failed = false;
+  const {button, result, calls, nodes} = await picker(async () => {
+    if (!failed) {
+      failed = true;
+      throw Error("secret");
+    }
+    return pending.promise;
+  }, undefined, [], "Notes");
+  const submit = button("Create and use this folder");
+  await submit.click();
+  assert.equal(submit.disabled, false);
+  assert.ok(nodes.some(node => node.text?.includes("Operation failed")));
+  assert.ok(!nodes.some(node => node.text?.includes("secret")));
+  const started = submit.click();
+  button("Cancel").click();
+  assert.equal(await result, undefined);
+  assert.ok(calls[1].signal.aborted);
+  pending.resolve(child);
+  await started;
+});
+
+test("discovery suggests only valid free names and unambiguous exact folder matches", async t => {
+  const {Cloud} = load("cloud");
+  const session = { region: "US", account: "1", token: "mock" };
+  const discover = name => Cloud.discover(session, new AbortController().signal, name);
+  const contents = [
+    { name: "Notes", isfolder: true, folderid: child.id, parentfolderid: root.id },
+    { name: "Blocked", isfolder: false, fileid: 2, size: 1, parentfolderid: root.id },
+  ];
+  t.mock.method(global, "fetch", async href => {
+    assert.equal(new URL(href).pathname, "/listfolder");
+    return Response.json({result: 0, metadata: {folderid: root.id, isfolder: true, contents}});
+  });
+  assert.deepEqual((await discover("Notes")).suggestion, { name: "Notes", existing: child });
+  assert.deepEqual((await discover("Work")).suggestion, { name: "Work" });
+  for (const name of ["", ".obsidian", "a/b", "..", "CON", "Trailing ", "notes", "Blocked"]) {
+    const listing = await discover(name);
+    assert.equal(listing.suggestion, undefined);
+    assert.deepEqual(listing.children, [child]);
+  }
+  contents.push({ name: "NOTES", isfolder: true, folderid: 125, parentfolderid: root.id });
+  assert.equal((await discover("Notes")).suggestion, undefined);
 });

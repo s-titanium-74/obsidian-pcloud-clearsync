@@ -7,7 +7,7 @@ Scope covers the source, synthetic tests and distribution workflow for [#51](htt
 - The engine rebuilds the plan on apply, checks both sides, backs up the previous target and rechecks the source. Local writes verify staged bytes. Remote writes can use [provider metadata](cloud.md) to verify staging and installation. Both stores recheck the target before replacing it. A stale file, failed backup or failed verification stops the operation. Files already committed stay committed. Reopen the preview after interruption.
 - The last check and the final rename or deletion are separate operations. An edit in that interval can be lost. A backup can contain only the version the plugin actually read. Keep one device syncing at a time and avoid editing during apply. Confirm Android replacement behavior, storage exhaustion and recovery on a disposable vault.
 - After cancellation, interrupted remote staging can leave hidden files. Confirm ownership before any cleanup. Do not remove the archive or hand-edit checkpoints to unblock sync. Verify restoration after upgrade and keep a matching pre-upgrade copy for rollback.
-- A new setup applies independent changes, including deletions, when sync is invoked. Optional triggers start off. Review these defaults and the large-change prompt with testers. Cached hashes never authorize a replacement on their own.
+- The first sync requires review. Once setup finishes, the default mode applies independent changes, including deletions, when sync is invoked. Optional triggers start off. Review these defaults and the large-change prompt with testers. Cached hashes never authorize a replacement on their own.
 
 ### Pre-beta audit (#61)
 

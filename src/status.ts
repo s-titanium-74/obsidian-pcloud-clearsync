@@ -156,7 +156,7 @@ export class SyncStatus {
       interrupted: "Pending — sync interrupted",
       pending: "Pending local changes or review",
       unavailable: "Pending status unavailable",
-      clean: "No pending changes observed",
+      clean: "Up to date",
       unknown: "Sync status unknown",
     };
     return labels[this.state(scope)];

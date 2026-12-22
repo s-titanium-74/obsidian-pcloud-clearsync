@@ -2,7 +2,8 @@ const {test} = require("node:test");
 const assert = require("node:assert/strict");
 const load = require("./load.cjs");
 
-test("debug settings expose independent opt-ins and safely display and copy the current log", async t => {
+function fixture(appKey = "test") {
+  const buttons = new Map();
   const settings = new Map();
   const nodes = [];
   const doc = {};
@@ -14,7 +15,9 @@ test("debug settings expose independent opt-ins and safely display and copy the 
       nodes.push(node);
       return node;
     }
+    createSpan(options) { return this.createEl("span", options); }
     empty() {
+      buttons.clear();
       settings.clear();
       nodes.length = 0;
       doc.activeElement = doc.body;
@@ -46,8 +49,8 @@ test("debug settings expose independent opt-ins and safely display and copy the 
     setDesc(text) { this.desc = text; return this; }
     setHeading() { return this; }
     setCta() { return this; }
-    setDisabled() { return this; }
-    setButtonText() { return this; }
+    setDisabled(disabled) { this.disabled = disabled; return this; }
+    setButtonText(label) { this.label = label; return this; }
     addOptions() { return this; }
     addToggle(make) { make(this); return this; }
     addDropdown(make) { make(this); return this; }
@@ -55,14 +58,60 @@ test("debug settings expose independent opt-ins and safely display and copy the 
     addText(make) { this.inputEl.tagName = "INPUT"; make(this); return this; }
     setValue(value) { this.value = value; return this; }
     onChange(callback) { this.change = callback; return this; }
-    onClick(callback) { this.click = callback; return this; }
+    onClick(callback) { this.click = callback; buttons.set(this.label, this); return this; }
   }
   const {ClearSyncSettingTab} = load("settings", {
+    "./key": { APP_KEY: appKey, APP_FOLDER_NAME: "ClearSync" },
     obsidian: {Modal: class {}, Setting, PluginSettingTab: class { containerEl = new Element(); }},
   });
+  return {ClearSyncSettingTab, settings, nodes, doc, buttons, Element};
+}
+
+test("settings guide exposes one next step and hides after the first sync", () => {
+  const {ClearSyncSettingTab, settings, nodes, buttons} = fixture();
+  const actions = [];
+  let step = 1;
+  const plugin = {
+    prefs: {}, setupStep: () => step, syncState: () => "", status: () => "",
+    auth: {session: () => step === 1 ? null : {region: "US", account: "42"}},
+    root: () => step === 2 ? undefined : {id: 8, path: "/Test"},
+    connect: () => actions.push("connect"), choose: () => actions.push("choose"),
+    sync: () => actions.push("sync"), lastResult: () => "", backupUsage: async () => null,
+  };
+  const tab = new ClearSyncSettingTab({}, plugin);
+  for (const label of ["Connect", "Choose folder", "Preview first sync"]) {
+    tab.display();
+    assert.ok(nodes.some(n => n.textContent === "Set up ClearSync"));
+    assert.ok(nodes.some(n => n.textContent === "Step " + step + " of 3"));
+    assert.equal(nodes.filter(n => n["aria-current"] === "step").length, 1);
+    assert.equal(settings.has("Sync now"), false);
+    assert.equal(buttons.has("Choose"), step === 3);
+    assert.equal(buttons.has("Disconnect"), step > 1);
+    if (step === 3) assert.ok(nodes.some(n => n.textContent === "/Applications/ClearSync/Test"));
+    buttons.get(label).click();
+    step++;
+  }
+  assert.deepEqual(actions, ["connect", "choose", "sync"]);
+  step = null;
+  tab.display();
+  assert.ok(!nodes.some(n => n.textContent === "Set up ClearSync"));
+  assert.ok(settings.has("Sync now"));
+});
+
+test("setup cannot connect without a public app key", () => {
+  const {ClearSyncSettingTab, buttons} = fixture("");
+  new ClearSyncSettingTab({}, {
+    prefs: {}, setupStep: () => 1, syncState: () => "", status: () => "",
+    auth: {session: () => null},
+  }).display();
+  assert.equal(buttons.get("Connect").disabled, true);
+});
+
+test("debug settings expose independent opt-ins and safely display and copy the current log", async t => {
+  const {ClearSyncSettingTab, settings, nodes, doc, Element} = fixture();
   let log = "";
   const plugin = {
-    auth: {session: () => null},
+    auth: {session: () => null}, setupStep: () => 1,
     prefs: {debug: false, debugNotices: false, debugCountdown: false, debugLog: false},
     syncState: () => "",
     status: () => "Disconnected",

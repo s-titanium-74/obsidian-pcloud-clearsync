@@ -41,7 +41,7 @@ function fixture(isDesktop = true, isDesktopApp = isDesktop) {
     removeEventListener(type) { delete this[type]; },
   });
   class Plugin {
-    app = { vault: {configDir: ".obsidian", adapter: {stat: async () => null, exists: async () => false, list: async () => ({files: [], folders: []})}},
+    app = { vault: {getName: () => "Fixture", configDir: ".obsidian", adapter: {stat: async () => null, exists: async () => false, list: async () => ({files: [], folders: []})}},
       secretStorage: {
       getSecret: () => secret, setSecret: (_, value) => { secret = value; },
     }, workspace: {onLayoutReady() {}}, loadLocalStorage() { return null; }, saveLocalStorage() {} };
@@ -143,6 +143,8 @@ test("folder picker follows nested IDs, scopes settings and excludes credentials
     return Response.json({result: 0, metadata: {folderid, isfolder: true, contents}});
   };
   const done = plugin.choose();
+  await tick();
+  modal().contentEl.children.flatMap(el => el.children).find(item => item.text === "Choose another folder").onclick();
   await tick();
   for (let i = 0; i < 2; i++) {
     const list = modal().contentEl.children.find(el => el.children.some(item => item.tag === "button" && !item.text));
@@ -254,6 +256,7 @@ test("mobile ribbon exposes observed pending state and a status command without 
     appKey, session: { account: "12", region: "US", token: "private-fixture" },
   }));
   plugin.prefs.roots[appKey + ":US-12"] = {id: 1, path: "/test"};
+  plugin.prefs.setupComplete[appKey + ":US-12-1"] = true;
   callbacks.get("modify")({path:"note.md"});
   assert.equal(plugin.ribbon.icon,"cloud-alert");
   assert.match(plugin.ribbon["aria-label"],/Pending/);
@@ -355,7 +358,8 @@ test("scheduled alerts and desktop status open fresh manual reviews even in auto
   };
   plugin.auth.session = () => ({account: "12345678", region: "EU", token});
   plugin.root = () => ({id: 7, path: "/private-root"});
-  await plugin.update({mode: "manual", debug: true, debugNotices: false});
+  await plugin.update({mode: "auto", policy: "local", debug: true, debugNotices: false});
+  assert.equal(plugin.setupStep(), 3);
   await plugin.runSync("Startup");
   const alert = notices.find(n => n.duration === 0);
   assert.ok(alert);
@@ -381,6 +385,7 @@ test("scheduled alerts and desktop status open fresh manual reviews even in auto
     await waitFor(() => !plugin.busy);
   }
   assert.ok(alert.hidden);
+  assert.equal(plugin.setupStep(), 3);
   fail = true;
   await plugin.runSync("Startup");
   const failure = notices.at(-1);
@@ -390,6 +395,13 @@ test("scheduled alerts and desktop status open fresh manual reviews even in auto
   await plugin.update({mode:"manual"});
   await plugin.runSync("Startup");
   assert.ok(failure.hidden);
+  assert.equal(plugin.setupStep(), 3, "scheduled empty scans cannot finish setup");
+  const first = plugin.sync();
+  await waitFor(() => modal().contentEl.children.some(node => node.text?.includes("Setup complete")));
+  modal().close();
+  await first;
+  assert.equal(plugin.setupStep(), null);
+  assert.equal(plugin.syncState(), "Up to date");
   await plugin.update({debug:false});
   assert.equal(plugin.debugText(), "");
 });
@@ -410,7 +422,7 @@ test("startup recovery precedes layout and blocks automatic triggers even withou
   assert.doesNotMatch(notices[0].message, /private path/);
   plugin.app.vault.adapter = {stat: async () => null, exists: async () => false, list: async () => ({files: [], folders: []})};
   await plugin.sync();
-  assert.equal(plugin.syncState(), "Disconnected");
+  assert.equal(plugin.syncState(), "Connect to pCloud");
   assert.equal(typeof plugin.stopTriggers, "function");
 });
 
@@ -446,5 +458,57 @@ for (const desktopUI of [true, false]) {
       assert.equal(nativeCalls, 0);
       assert.deepEqual([...new Set(imports)], ["obsidian"]);
     }
+  });
+}
+
+for (const desktop of [true, false]) {
+  test("setup routes status clicks, retries cancellation and preserves scoped progress on " +
+    (desktop ? "desktop" : "mobile"), async t => {
+    const {plugin, context, modal} = fixture(desktop);
+    const tick = () => new Promise(resolve => setImmediate(resolve));
+    await plugin.onload();
+    t.after(() => plugin.onunload());
+    const click = () => (desktop ? plugin.indicator : plugin.ribbon).click();
+    const session = {account:"12", region:"EU", token:"test-token"};
+    let connects = 0;
+    plugin.auth.connect = async () => {
+      connects++;
+      plugin.app.secretStorage.setSecret("", JSON.stringify({appKey:plugin.auth.appKey, session}));
+      return session;
+    };
+    const child = {name:"Fixture", folderid:8, parentfolderid:7, isfolder:true};
+    context.fetch = async () => Response.json({result:0, metadata:{isfolder:true, folderid:7, contents:[child]}});
+    const pick = label => modal().contentEl.children.flatMap(el => el.children).find(n => n.text === label).onclick();
+    assert.equal(plugin.setupStep(), 1);
+    click();
+    await tick();
+    assert.equal(connects, 1);
+    assert.equal(plugin.setupStep(), 2);
+    pick("Cancel");
+    await tick();
+    assert.equal(plugin.syncState(), "Choose a sync folder");
+    click();
+    await tick();
+    await pick("Use existing folder");
+    await tick();
+    assert.equal(connects, 1);
+    assert.equal(plugin.setupStep(), 3);
+    assert.equal(plugin.syncState(), "Ready for first sync");
+    const last = modal();
+    await plugin.connect();
+    assert.equal(modal(), last, "reauthorization keeps an existing destination");
+    assert.equal(plugin.root(session).id, 8);
+    const key = plugin.auth.appKey + ":EU-12";
+    plugin.saved.setupComplete[key + "-8"] = true;
+    plugin.onunload();
+    await plugin.onload();
+    assert.equal(plugin.setupStep(), null);
+    plugin.prefs.roots[key] = {id:9, path:"/another"};
+    assert.equal(plugin.setupStep(), 3);
+    plugin.prefs.roots[key] = {id:8, path:"/renamed"};
+    assert.equal(plugin.setupStep(), null);
+    plugin.auth.session = () => ({...session, account:"13"});
+    plugin.prefs.roots[plugin.auth.appKey + ":EU-13"] = {id:8, path:"/renamed"};
+    assert.equal(plugin.setupStep(), 3);
   });
 }

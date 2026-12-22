@@ -14,11 +14,13 @@ If another device or app saves a file after ClearSync’s final check but before
 
 ## Try your first sync
 
-1. [Install the test plugin](docs/manual-install.md) and enable it. A source build needs a public pCloud app key to connect.
-2. Open **Settings → ClearSync for pCloud → Connect**. Check that pCloud grants access only to the dedicated app folder. Approve in your browser and return to Obsidian.
-3. Under **Sync folder**, select **Choose**. The picker starts at `/Applications/<app folder>` in pCloud Drive. Open a folder by name or use **New folder**. Check the destination below the list before choosing **Use this folder**.
-4. Set **Application mode** to **Manual review** for your first test. New installations default to **Automatic non-conflicts**, which can apply changes, including deletions, as soon as you run a sync.
-5. Run **ClearSync for pCloud: Sync**. Check the proposed uploads, downloads and deletions. Use **Compare text** for small Markdown or text files, then choose a version or defer a decision. Select **Apply plan** when ready.
+[Install the test plugin](docs/manual-install.md) and enable it. Open **Settings → ClearSync for pCloud** and follow **Set up ClearSync**.
+
+1. **Connect** to pCloud. Confirm that the consent screen limits access to the dedicated app folder, approve in your browser and return to Obsidian.
+2. **Choose folder** opens automatically after sign-in if the account has no sync folder. Check the suggested path under `/Applications/<app folder>`. You can use a matching folder, create one named after the vault or choose a different location. Closing the picker leaves setup on this step.
+3. **Preview first sync** shows the proposed changes before any changes are applied, even in an automatic mode. Review uploads, downloads and deletions. Use **Compare text** for small Markdown or text files. Choose **Apply plan** to accept the changes or **Finish setup** if all files already match. Empty vaults with empty destinations finish setup automatically after this preview.
+
+If you leave setup, resume from settings, the desktop status bar or the mobile ribbon. After setup, the default **Automatic non-conflicts** mode can apply independent changes, including deletions, whenever sync runs. Choose **Manual review** to keep reviewing every change.
 
 ![ClearSync review showing conflicting edits to a sample note on the device and pCloud](docs/review.png)
 
