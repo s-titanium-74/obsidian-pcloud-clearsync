@@ -15,8 +15,8 @@ If authorization details were exposed, revoke the grant in pCloud and disconnect
 - The recovery archive and scan metadata are local and unencrypted. Checksums detect accidental damage. They do not authenticate a writer with local access. A privileged local writer, a malicious plugin or an untrusted device is outside the trust model.
 - Preview and apply each list the trees. File changes use fresh content checks and verified backups. A separate editor or device can still write between a final check and a rename or deletion. The archive cannot recover an unseen concurrent version. Sync one device at a time.
 
-## Provider questions before public distribution
+## External authentication and storage APIs
 
-The [pCloud authorization reference](https://docs.pcloud.com/methods/oauth_2.0/authorize.html) describes code and token flows. The preview relies on a polling flow whose server guarantees still need confirmation. The [OAuth overview](https://docs.pcloud.com/methods/oauth_2.0/) describes non-expiring tokens. Local timeout and disconnect cannot revoke server access.
+The [pCloud authorization reference](https://docs.pcloud.com/methods/oauth_2.0/authorize.html) describes code and token flows. The plugin relies on the provider's polling flow. The [OAuth overview](https://docs.pcloud.com/methods/oauth_2.0/) describes non-expiring tokens. Local timeout and disconnect cannot revoke server access.
 
-Ask pCloud to confirm production support for polling with a public client ID and app-folder access, pending request lifetime, binding to the initiating client, behavior after redemption or cancellation, and grant revocation across devices. Confirm whether authenticated download-link requests can redirect, and how supported clients should handle redirects. Obtain Android storage guidance from Obsidian. Track answers and sanitized device checks in issues #20 and #48.
+The provider controls the pending request lifetime, token redemption and revocation. ClearSync uses Obsidian SecretStorage for credentials and Obsidian's native networking API for downloads. The maintainer accepts these external API dependencies for the beta based on practical device testing. Device results are recorded in #48.

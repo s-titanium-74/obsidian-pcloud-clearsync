@@ -18,7 +18,7 @@ Scope covers the source, synthetic tests and distribution workflow for [#51](htt
 ## Authentication and privacy
 
 - The browser request carries the public client ID and a random polling ID. The plugin checks the regional response and account before saving the credential through SecretStorage. Connection errors expose selected numeric codes. Tests cover invalid regions, revoked-grant responses, late cancellation and masking transport errors.
-- WebView fetch omits credentials and referrers and rejects redirects. Native download-link calls carry the token in the regional POST body. The initial content URL must use an allowed pCloud host. Native redirect and cancellation controls remain limited. Confirm [provider assumptions](../SECURITY.md) before release. App approval alone does not establish polling guarantees.
+- WebView fetch omits credentials and referrers and rejects redirects. Native download-link calls carry the token in the regional POST body. The initial content URL must use an allowed pCloud host. Native redirect and cancellation controls remain limited. The [security notes](../SECURITY.md) describe the external APIs used by the plugin and their documented behavior.
 - Debug diagnostics are local. Configuration, archive and cache can expose paths or contents to anyone with vault access. Use trusted plugins and avoid sharing raw logs, signed URLs or vault configuration.
 
 ## Community directory
