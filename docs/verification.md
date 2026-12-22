@@ -1,6 +1,6 @@
 # Preview verification and release gates
 
-**Public distribution is on hold.** The latest device tests used the production public client ID with a dedicated app folder. The app's consent screen and actual access define its permissions. Never use live notes, your primary account or personal attachments for these tests.
+**0.1.0 Beta device evidence.** The latest device tests used the production public client ID with a dedicated app folder. The app's consent screen and actual access define its permissions. Never use live notes, your primary account or personal attachments for these tests.
 
 ## Evidence and outstanding checks
 
