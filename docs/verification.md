@@ -21,16 +21,18 @@ The Android ZIP was read back after transfer and its three installed files match
 
 The maintainer subsequently confirmed sync with a newly created EU account and reported that the Android setup check passed. The Windows candidate containing the three-step setup guide was installed at `01536c68`. The exact consent text and Android build checksum for these later checks were not recorded.
 
-During revocation testing, sync reported a `listfolder` failure after access was removed. After reauthorization, a download failed with `Unsupported pCloud content host`. Track the content-host fix and device retry in [#80](https://github.com/s-titanium-74/obsidian-pcloud-clearsync/issues/80).
+During revocation testing, sync reported a `listfolder` failure after access was removed. After reauthorization, a download failed with `Unsupported pCloud content host`. The maintainer confirmed successful sync on Windows after installing the fix at `e3c9a1c6`. The maintainer also confirmed successful resync after a network interruption. See [#80](https://github.com/s-titanium-74/obsidian-pcloud-clearsync/issues/80) and [#48](https://github.com/s-titanium-74/obsidian-pcloud-clearsync/issues/48).
 
-### Remaining checks
+### Additional device coverage
+
+The maintainer accepts the reported smoke tests for the personal-use beta. The following cases have not been separately recorded. External pCloud and Obsidian implementation details are outside the beta acceptance criteria.
 
 | Area | Still to verify |
 | --- | --- |
-| Production authorization | Exact consent scope, denial, cancellation, expiry and successful sync after reauthorization. Confirm provider polling and redirect behavior. |
-| Device storage | Vault isolation with the current plugin and Android credential protection at rest. A successful restart only shows persistence. |
+| Production authorization | Denial, cancellation, expiry and revocation on Android. |
+| Device storage | Vault isolation with the current plugin. |
 | Regional and device coverage | Nested folder selection and regional coverage on both platforms with the same candidate. |
-| Resilience | Interrupted transfers, stale plans, large changes, local replacement recovery and individual trigger timing. Record the results in [#48](https://github.com/s-titanium-74/obsidian-pcloud-clearsync/issues/48). |
+| Resilience | Stale plans, large changes, local replacement recovery and individual trigger timing on the current candidate. Record the results in [#48](https://github.com/s-titanium-74/obsidian-pcloud-clearsync/issues/48). |
 
 ## First setup checks
 
@@ -58,8 +60,8 @@ A [Windows restart test](performance.md#first-sync-after-restarting-obsidian) co
 ## Authorization and release decisions
 
 - The [pCloud OAuth overview](https://docs.pcloud.com/methods/oauth_2.0/) describes long-lived tokens. The [authorization reference](https://docs.pcloud.com/methods/oauth_2.0/authorize.html) does not specify the polling request's expiry, replay handling or binding to a client instance. The public client ID and random request ID are the polling inputs. Treat possession of the authorization URL as potentially sufficient to obtain access. Keep browser history, clipboard, screen captures and logs private. Never paste the URL or a token into a report.
-- A five-minute client deadline, unique 160-bit IDs, cancellation and vault-local attempt tracking limit stale responses. These measures cannot invalidate a provider-side grant. Obtain provider confirmation of server expiry, single redemption, reuse behavior and URL possession risks before distribution. If assurances are insufficient, reconsider the flow before releasing.
-- [Obsidian desktop 1.11.5](https://obsidian.md/changelog/2026-01-20-desktop-v1.11.5/) documents OS-backed storage encryption. [Mobile 1.11.5](https://obsidian.md/changelog/2026-01-20-mobile-v1.11.5/) does not establish the same Android guarantee. Verify Android protection with Obsidian before release. Other installed plugins in the same vault can access its Keychain. Trust only the test plugin in this vault.
+- A five-minute client deadline, unique 160-bit IDs, cancellation and vault-local attempt tracking limit stale responses. These measures cannot invalidate a provider-side grant. Provider-side behavior is outside the beta acceptance criteria.
+- [Obsidian desktop 1.11.5](https://obsidian.md/changelog/2026-01-20-desktop-v1.11.5/) documents OS-backed storage encryption. [Mobile 1.11.5](https://obsidian.md/changelog/2026-01-20-mobile-v1.11.5/) does not establish the same Android guarantee. Other installed plugins in the same vault can access its Keychain. Trust only the test plugin in this vault.
 - To revoke, open pCloud web account settings, find the connected application under linked accounts or app permissions, and remove its authorization. Verify the old session can no longer list the folder, then **Disconnect** in ClearSync. If no control is available, contact pCloud support. Record the actual steps and scope of revocation on the test account. Disconnect alone clears only this vault's saved credential.
 - Confirm the approved distribution key, its consent text, regions, independent-account access and all results above before a tagged public preview. Changing the client ID isolates old sessions, folder choices and recovery history. Do not ship the test ID.
 
