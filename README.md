@@ -2,7 +2,7 @@
 
 Sync Obsidian notes and attachments between your vault and a dedicated pCloud folder. Review every change or let independent changes sync while you decide how to handle conflicts. Compare text changes, choose which version to keep and restore earlier versions from local backups.
 
-> **Experimental preview.** Use a disposable vault and test account. There is no public release yet. Windows testing is partial, Android verification is pending and sync is disabled on iOS. Production permissions and the pCloud sign-in flow still need [verification](docs/verification.md).
+> **Experimental preview.** Use a disposable vault and test account. There is no public release yet. Basic sync has been tested on Windows and Android. Sync is disabled on iOS. See [device results and outstanding checks](docs/verification.md#production-client-smoke-tests) before testing.
 
 **Requirements** · Obsidian 1.11.5 or later, a pCloud account and a [configured test build](docs/manual-install.md). The interface is in English.
 
