@@ -2,9 +2,9 @@
 
 Sync Obsidian notes and attachments between your vault and a dedicated pCloud folder. Review every change or let independent changes sync while you decide how to handle conflicts. Compare text changes, choose which version to keep and restore earlier versions from local backups.
 
-> **0.1.0 Beta.** Use a disposable vault and keep independent backups. Basic sync has been tested on Windows and Android. Sync is disabled on iOS. See [device results and outstanding checks](docs/verification.md#production-client-smoke-tests) before testing.
+> **Available in the Obsidian Community plugins directory.** The initial 0.1.0 release is a beta. Use a disposable vault and keep independent backups. Basic sync has been tested on Windows and Android. Sync is disabled on iOS. See [device results and outstanding checks](docs/verification.md#production-client-smoke-tests) before testing.
 
-**Requirements** · Obsidian 1.11.5 or later, a pCloud account and the [0.1.0 Beta ZIP](https://github.com/s-titanium-74/obsidian-pcloud-clearsync/releases/tag/0.1.0). The interface is in English.
+**Requirements** · Obsidian 1.11.5 or later and a pCloud account. The interface is in English.
 
 ## Personal use across devices
 
@@ -12,9 +12,19 @@ ClearSync is designed for one person syncing one device at a time. **Wait for sy
 
 If another device or app saves a file after ClearSync’s final check but before a replacement or deletion, that edit can be lost without a conflict prompt. The recovery copy contains only the earlier version. This can also happen when another app saves a local file while ClearSync is deleting it. See [known limitation #62](https://github.com/s-titanium-74/obsidian-pcloud-clearsync/issues/62).
 
+## Install
+
+ClearSync is available from [Obsidian Community plugins](https://community.obsidian.md/plugins/pcloud-clearsync).
+
+1. Open **Settings → Community plugins** and turn on community plugins if needed.
+2. Select **Browse** and search for **ClearSync for pCloud**.
+3. Open the plugin entry, select **Install**, then **Enable**.
+
+To update, use **Check for updates** in Community plugins. If you prefer manual installation, download the ZIP from [GitHub Releases](https://github.com/s-titanium-74/obsidian-pcloud-clearsync/releases) and follow the [installation guide](docs/manual-install.md#install-from-a-zip).
+
 ## Try your first sync
 
-Download the plugin ZIP from the [0.1.0 Beta release](https://github.com/s-titanium-74/obsidian-pcloud-clearsync/releases/tag/0.1.0). [Install the plugin](docs/manual-install.md) and enable it. Open **Settings → ClearSync for pCloud** and follow **Set up ClearSync**.
+Open **Settings → ClearSync for pCloud** and follow **Set up ClearSync**.
 
 1. **Connect** to pCloud. Confirm that the consent screen limits access to the dedicated app folder, approve in your browser and return to Obsidian.
 2. **Choose folder** opens automatically after sign-in if the account has no sync folder. Check the suggested path under `/Applications/<app folder>`. You can use a matching folder, create one named after the vault or choose a different location. Closing the picker leaves setup on this step.
