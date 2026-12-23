@@ -2,9 +2,20 @@
 
 Use a new, disposable vault on Obsidian 1.11.5 or later. Basic sync has passed on Windows and Android. [Device coverage](verification.md#production-client-smoke-tests) is partial. Sync is disabled on iOS. Keep other synchronization services off for this vault.
 
-## Install the beta ZIP
+## Install from Community plugins
 
-Download the ZIP from the [GitHub beta release](https://github.com/s-titanium-74/obsidian-pcloud-clearsync/releases/tag/0.1.0).
+ClearSync is listed in the [Obsidian Community directory](https://community.obsidian.md/plugins/pcloud-clearsync).
+
+1. Open **Settings → Community plugins** and enable community plugins if needed.
+2. Select **Browse** and search for **ClearSync for pCloud**.
+3. Select **Install**, then **Enable**.
+4. Open **Settings → ClearSync for pCloud** and follow the setup guide.
+
+For updates, select **Check for updates** under Community plugins and update ClearSync when a new version is available.
+
+## Install from a ZIP
+
+Download the ZIP from [GitHub Releases](https://github.com/s-titanium-74/obsidian-pcloud-clearsync/releases).
 
 1. Extract the ZIP. It contains a folder named `pcloud-clearsync` with `main.js`, `manifest.json` and `styles.css`.
 2. On Windows, open the vault folder in File Explorer. Copy that plugin folder into `.obsidian/plugins/`. Create the plugins directory if needed.
@@ -12,7 +23,7 @@ Download the ZIP from the [GitHub beta release](https://github.com/s-titanium-74
 4. Check the final path is `.obsidian/plugins/pcloud-clearsync/main.js` beside the manifest and stylesheet. Substitute your configured vault settings directory if customized.
 5. Open **Settings → Community plugins**, allow community plugins in the test vault, restart Obsidian if necessary and enable **ClearSync for pCloud**. Follow the [device checklist](verification.md).
 
-For updates, disable the plugin, replace all three files together and enable it again. To uninstall, disconnect, revoke access and disable the plugin before removing its folder. Backup files and history in the separate configuration subdirectory remain until removed manually.
+For manual updates, disable the plugin, replace all three files together and enable it again. To uninstall, disconnect, revoke access and disable the plugin before removing its folder. Backup files and history in the separate configuration subdirectory remain until removed manually.
 
 ## Choose a sync folder
 
