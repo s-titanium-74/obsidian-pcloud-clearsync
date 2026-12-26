@@ -23,7 +23,7 @@ async function fixture(t, isDesktop) {
   await fs.mkdir(abs("notes"));
   await fs.writeFile(abs(target), before);
   const { Local } = load("local", {
-    obsidian: { Platform: { isDesktopApp: isDesktop, isDesktop: !isDesktop }, FileSystemAdapter },
+    obsidian: { Platform: { isDesktopApp: isDesktop, isAndroidApp: !isDesktop, isDesktop: !isDesktop }, FileSystemAdapter },
     fs: { promises: { lstat: fs.lstat } },
   });
   const expected = await version(Uint8Array.from(before), null);
@@ -91,6 +91,42 @@ async function fixture(t, isDesktop) {
     return { aside: "notes/.clearsync-old-" + id, stage: "notes/.clearsync-stage-" + id };
   }
   return { abs, adapter, app, local, write, recover, contents, interrupt };
+}
+
+test("Android creates and verifies a new download when the staged rename fails", async t => {
+  const f = await fixture(t, false);
+  const path = "notes/new.bin";
+  f.adapter.rename = async () => { throw Error("rename denied"); };
+  f.app.vault.createBinary = (name, bytes) => f.adapter.writeBinary(name, bytes);
+  await f.local().write(path, new Uint8Array(after), undefined, signal);
+  assert.deepEqual(await f.contents(), { [target]: before, [path]: after });
+});
+
+for (const scenario of ["desktop", "cancelled", "competing file", "changed stage", "short write", "denied"]) {
+  test("new download rename failure stops safely on " + scenario, async t => {
+    const f = await fixture(t, scenario === "desktop");
+    const path = "notes/new.bin";
+    const controller = new AbortController();
+    let creates = 0;
+    f.adapter.rename = async stage => {
+      if (scenario === "cancelled") controller.abort();
+      if (scenario === "competing file") await fs.writeFile(f.abs(path), edit);
+      if (scenario === "changed stage") await fs.writeFile(f.abs(stage), edit);
+      throw Error("rename denied");
+    };
+    f.app.vault.createBinary = async name => {
+      creates++;
+      if (scenario === "denied") throw Error("private path");
+      await fs.writeFile(f.abs(name), after.subarray(0, 1));
+    };
+    await assert.rejects(f.local().write(path, new Uint8Array(after), undefined, controller.signal),
+      error => !error.message.includes("private path"));
+    assert.equal(creates, Number(["short write", "denied"].includes(scenario)));
+    const files = await f.contents();
+    assert.deepEqual(files[target], before);
+    if (scenario === "competing file") assert.deepEqual(files[path], edit);
+    if (scenario === "changed stage") assert.deepEqual(files[Object.keys(files).find(key => key.includes(".clearsync-stage-"))], edit);
+  });
 }
 
 for (const desktop of [true, false]) {
