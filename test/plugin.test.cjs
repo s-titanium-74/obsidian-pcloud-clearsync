@@ -390,7 +390,17 @@ test("scheduled alerts and desktop status open fresh manual reviews even in auto
   await plugin.runSync("Startup");
   const failure = notices.at(-1);
   assert.match(failure.message.children[0].textContent, /Sync failed/);
-  assert.doesNotMatch(plugin.debugText(), /private-token/);
+  assert.match(plugin.debugText(), /Startup · Sync failed · \d+ ms · pCloud transport or response failed/);
+  fail = false;
+  const reviewed = plugin.sync();
+  const apply = () => modal().contentEl.children.find(node => node.text === "Apply plan");
+  await waitFor(apply);
+  fail = true;
+  apply().onclick();
+  await waitFor(() => plugin.debugText().includes("Sync failed · After review · pCloud transport or response failed"));
+  modal().close();
+  await reviewed;
+  assert.doesNotMatch(plugin.debugText(), /private-token|confidential|private-root|12345678/);
   fail = changed = false;
   await plugin.update({mode:"manual"});
   await plugin.runSync("Startup");

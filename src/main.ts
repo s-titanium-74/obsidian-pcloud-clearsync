@@ -452,7 +452,8 @@ export default class ClearSyncPlugin extends Plugin {
           pending: "Review needed", failed: "Sync failed", cancelled: "Cancelled" }[state];
         const trigger = scheduled ? source + " · " : "";
         const counts = state === "pending" && !reported ? " · " + summary.text : "";
-        this.debug.record(trigger + label + elapsed + counts, true);
+        const reason = state === "failed" ? (reported ? " · After review · " : " · ") + message : "";
+        this.debug.record(trigger + label + elapsed + counts + reason, true);
         this.reviewSummary = undefined;
         if (state === "failed") {
           this.alerts.show(scope, "error", message);
