@@ -1,5 +1,7 @@
 # Preview verification and release gates
 
+**0.1.1 Beta.** Windows and Android remain supported. Automated tests cover Android name limits and deferred downloads. Physical device checks for this build are pending on both platforms. On Android, review a batch containing a 261-byte filename, check that other files sync, then shorten the name and confirm the remaining download.
+
 **0.1.0 Beta device evidence.** The latest device tests used the production public client ID with a dedicated app folder. The app's consent screen and actual access define its permissions. Never use live notes, your primary account or personal attachments for these tests.
 
 ## Evidence and outstanding checks
