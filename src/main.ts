@@ -67,15 +67,16 @@ function preferences(data: Partial<Preferences> | null): Preferences {
 }
 
 function summarize(steps: readonly Step[]) {
-  let uploads = 0, downloads = 0, deletions = 0, conflicts = 0;
+  let uploads = 0, downloads = 0, deletions = 0, conflicts = 0, deferred = 0;
   for (const step of steps) {
-    if (step.conflict) conflicts++;
+    if (step.action === "defer") deferred++;
+    else if (step.conflict) conflicts++;
     else if (step.action === "upload") uploads++;
     else if (step.action === "download") downloads++;
     else if (step.action !== "skip") deletions++;
   }
   const text = [uploads && `↑ ${uploads}`, downloads && `↓ ${downloads}`,
-    deletions && `Delete ${deletions}`, conflicts && `Conflicts ${conflicts}`].filter(Boolean).join(" · ");
+    deletions && `Delete ${deletions}`, conflicts && `Conflicts ${conflicts}`, deferred && `Deferred ${deferred}`].filter(Boolean).join(" · ");
   return { text, conflicts };
 }
 

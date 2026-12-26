@@ -42,7 +42,7 @@ function planStep(path: string, local: Version | undefined, remote: Version | un
 }
 
 export function selectedAction(step: Step, choice: Choice): Action | "defer" {
-    if (choice === "defer") return "defer";
+    if (step.action === "defer" || choice === "defer") return "defer";
     if (choice === "planned") return step.action;
     if (choice !== "local" && choice !== "remote") throw new SafeError("Invalid sync choice.");
     if (step.action === "skip") return "skip";
@@ -77,7 +77,7 @@ function selectedSteps(plan: Plan, choices: ReadonlyMap<string, Choice>): Step[]
 }
 
 function largeChange(steps: readonly Step[], baselineSize: number, limits: Limits): boolean {
-    const changes = steps.filter(step => step.action !== "skip").length;
+    const changes = steps.filter(step => step.action !== "skip" && step.action !== "defer").length;
     const deletions = steps.filter(step => step.action === "delete-local" || step.action === "delete-remote").length;
     return changes >= limits.changeLimit || deletions >= limits.deleteLimit || (deletions >= 2 && deletions >= baselineSize / 4);
 }
@@ -120,7 +120,15 @@ export class Engine {
         validateCombined(local, remote);
         const paths = new Set([...baseline.keys(), ...local.keys(), ...remote.keys()]);
         const steps = Array.from(paths).sort().filter(path => !this.ignores(path))
-            .map(path => planStep(path, local.get(path), remote.get(path), baseline.get(path), preferLocal));
+            .map((path): Step => {
+                const step = planStep(path, local.get(path), remote.get(path), baseline.get(path), preferLocal);
+                // An unrepresentable remote path must never look like a local deletion.
+                if (step.remote && step.action !== "skip") {
+                    const reason = this.local.downloadBlockReason?.(path);
+                    if (reason) return { ...step, action: "defer", conflict: false, reason };
+                }
+                return step;
+            });
         checkSignal(signal);
         await this.onScanned?.(signal, steps);
         checkSignal(signal);
@@ -271,6 +279,11 @@ export class Engine {
             // Independent changes are completed before any selected conflicts.
             mutations.sort((a, b) => Number(a.conflict) - Number(b.conflict));
             await this.archive.prune(retentionDays);
+            for (const step of fresh.plan.steps) {
+                if (step.action !== "defer") continue;
+                checkSignal(signal);
+                await this.archive.record({ path: step.path, time: Date.now(), reason: step.reason, outcome: "deferred" });
+            }
             const baseline = fresh.baseline;
             const total = steps.length;
             if (matches.length) {

@@ -33,7 +33,8 @@ function decision(step: Step, options: SyncOptions): Choice {
 function choicesFor(plan: Plan, options: SyncOptions) {
   const choices = new Map<string, Choice>();
   for (const step of plan.steps) {
-    if (step.conflict) choices.set(step.path, decision(step, options));
+    if (step.action === "defer") choices.set(step.path, "defer");
+    else if (step.conflict) choices.set(step.path, decision(step, options));
   }
   return choices;
 }

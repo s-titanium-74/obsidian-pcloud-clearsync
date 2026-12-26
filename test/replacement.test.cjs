@@ -93,42 +93,6 @@ async function fixture(t, isDesktop) {
   return { abs, adapter, app, local, write, recover, contents, interrupt };
 }
 
-test("Android creates and verifies a new download when the staged rename fails", async t => {
-  const f = await fixture(t, false);
-  const path = "notes/new.bin";
-  f.adapter.rename = async () => { throw Error("rename denied"); };
-  f.app.vault.createBinary = (name, bytes) => f.adapter.writeBinary(name, bytes);
-  await f.local().write(path, new Uint8Array(after), undefined, signal);
-  assert.deepEqual(await f.contents(), { [target]: before, [path]: after });
-});
-
-for (const scenario of ["desktop", "cancelled", "competing file", "changed stage", "short write", "denied"]) {
-  test("new download rename failure stops safely on " + scenario, async t => {
-    const f = await fixture(t, scenario === "desktop");
-    const path = "notes/new.bin";
-    const controller = new AbortController();
-    let creates = 0;
-    f.adapter.rename = async stage => {
-      if (scenario === "cancelled") controller.abort();
-      if (scenario === "competing file") await fs.writeFile(f.abs(path), edit);
-      if (scenario === "changed stage") await fs.writeFile(f.abs(stage), edit);
-      throw Error("rename denied");
-    };
-    f.app.vault.createBinary = async name => {
-      creates++;
-      if (scenario === "denied") throw Error("private path");
-      await fs.writeFile(f.abs(name), after.subarray(0, 1));
-    };
-    await assert.rejects(f.local().write(path, new Uint8Array(after), undefined, controller.signal),
-      error => !error.message.includes("private path"));
-    assert.equal(creates, Number(["short write", "denied"].includes(scenario)));
-    const files = await f.contents();
-    assert.deepEqual(files[target], before);
-    if (scenario === "competing file") assert.deepEqual(files[path], edit);
-    if (scenario === "changed stage") assert.deepEqual(files[Object.keys(files).find(key => key.includes(".clearsync-stage-"))], edit);
-  });
-}
-
 for (const desktop of [true, false]) {
   const platform = desktop ? "desktop" : "mobile";
   test(platform + " replaces binary content without overwriting an existing name", async t => {
@@ -420,4 +384,14 @@ test("LF editor text matches CRLF disk text without normalizing the download", a
   const expected = await version(new TextEncoder().encode(before), null);
   await f.local().write(f.path, new TextEncoder().encode(after), expected, signal);
   assert.deepEqual(await f.contents(), { [f.path]: Buffer.from(after) });
+});
+
+test("Android rename rejection never falls back to creating the destination directly", async t => {
+  const f = await fixture(t, false);
+  let creates = 0;
+  f.adapter.rename = async () => { throw Error("rename denied"); };
+  f.app.vault.createBinary = async () => { creates++; };
+  await assert.rejects(f.local().write("notes/new.bin", new Uint8Array(after), undefined, signal), /Unable to commit/);
+  assert.equal(creates, 0);
+  assert.deepEqual(await f.contents(), { [target]: before });
 });
