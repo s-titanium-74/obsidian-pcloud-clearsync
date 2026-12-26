@@ -393,7 +393,23 @@ export class Local implements Store {
             checkSignal(signal);
             if (!expected || !original) {
                 this.checkEdits(path, null);
-                await this.rename(stage, path);
+                try {
+                    await this.rename(stage, path);
+                } catch (error) {
+                    if (!Platform.isAndroidApp) throw error;
+                    // A rejected rename can still have changed either path. Only
+                    // retry an intact stage into a destination that is still absent.
+                    checkSignal(signal);
+                    await this.expect(stage, after);
+                    await this.verify(path, undefined, signal);
+                    checkSignal(signal);
+                    this.checkEdits(path, null);
+                    try {
+                        await this.app.vault.createBinary(path, data.slice().buffer);
+                    } catch {
+                        throw new SafeError("Android could not rename or create the download. Check the destination and free space before retrying.");
+                    }
+                }
                 await this.verify(path, after, signal);
                 return;
             }
