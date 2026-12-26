@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.1 Beta
+
+- Android now defers pCloud paths with a file or folder name longer than 255 UTF-8 bytes. Other downloads can proceed. Review and **History and recovery** show the reason. Shorten the name at the source and sync again to finish setup.
+- The optional debug log includes the sanitized failure reason from **Last result** and identifies failures after review.
+
 ## 0.1.0 Beta
 
 Initial GitHub prerelease. Basic sync has passed on Windows and Android. See [device coverage](docs/verification.md#production-client-smoke-tests) for outstanding checks.
