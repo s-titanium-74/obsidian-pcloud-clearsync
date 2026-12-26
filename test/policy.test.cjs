@@ -136,3 +136,75 @@ test("unsaved notes keep their baseline while unrelated changes sync, then repla
   assert.equal(local.files.has("b.md"), false);
   assert.equal(remote.text("c.md"), "local");
 });
+
+function nameCheck(android) {
+  const { Local } = load("local", { obsidian: { Platform: { isAndroidApp: android } } });
+  return Local.prototype.downloadBlockReason;
+}
+
+test("Android measures UTF-8 bytes per component, including the extension", () => {
+  const check = nameCheck(true);
+  const limit = "文".repeat(84) + ".md";
+  assert.equal(check("folder/" + limit), undefined);
+  assert.match(check("x" + limit), /256 UTF-8 bytes/);
+  assert.match(check("😀".repeat(64) + "/note.md"), /256 UTF-8 bytes/);
+  assert.equal(nameCheck(false)("x" + limit), undefined);
+});
+
+test("Android keeps an overlong path pending and applies independent downloads in automatic mode", async () => {
+  const { local, remote, archive, run } = setup();
+  local.downloadBlockReason = nameCheck(true);
+  const path = "articles/" + "文".repeat(86) + ".md";
+  remote.put(path, "blocked");
+  remote.put("z.md", "allowed");
+  const review = await run({ mode: "auto", policy: "remote" });
+  assert.match(review.status, /Applied 1 change.*Pending review: 1/);
+  assert.equal(review.choices.get(path), "defer");
+  assert.equal(local.text("z.md"), "allowed");
+  assert.equal(local.files.has(path), false);
+  assert.equal(archive.state.has(path), false);
+  const event = archive.history.find(entry => entry.path === path);
+  assert.equal(event.outcome, "deferred");
+  assert.match(event.reason, /261 UTF-8 bytes.*255/);
+  remote.files.delete(path);
+  remote.put("articles/short.md", "blocked");
+  assert.equal((await run()).plan, undefined);
+  assert.equal(local.text("articles/short.md"), "blocked");
+});
+
+test("manual review cannot force an Android-blocked download or delete its remote survivor", async () => {
+  const { local, remote, archive, run, engine } = setup();
+  local.downloadBlockReason = nameCheck(true);
+  const path = "x".repeat(256) + "/note.md";
+  remote.put(path, "keep");
+  const previous = (await remote.scan()).get(path);
+  archive.state.set(path, previous);
+  for (let i = 0; i < 19; i++) remote.put(i + ".md", "ok");
+  const review = await run({mode:"manual"});
+  assert.equal(review.plan.large, false);
+  assert.equal(review.plan.steps.find(step => step.path === path).action, "defer");
+  assert.equal(review.choices.get(path), "defer");
+  review.choices.set(path, "remote");
+  await engine.apply(review.plan, false, 30, signal, noProgress, review.choices);
+  assert.equal(archive.state.get(path), previous);
+  assert.equal(local.files.size, 19);
+  assert.equal(remote.text(path), "keep");
+  await run({mode:"auto"});
+  assert.equal(remote.text(path), "keep");
+});
+
+test("a reviewed batch with one 261-byte name still downloads the other 226 files", async () => {
+  const { local, remote, archive, run, engine } = setup();
+  local.downloadBlockReason = nameCheck(true);
+  const path = "articles/" + "文".repeat(86) + ".md";
+  remote.put(path, "blocked");
+  for (let i = 0; i < 226; i++) remote.put("notes/" + i + ".md", "ok");
+  const { plan, choices } = await run({mode:"manual"});
+  assert.equal(plan.large, true);
+  assert.equal(plan.steps.filter(step => step.action === "download").length, 226);
+  await engine.apply(plan, true, 30, signal, noProgress, choices);
+  assert.equal(archive.state.size, 226);
+  assert.equal(local.files.size, 226);
+  assert.equal(local.files.has(path), false);
+  assert.deepEqual(archive.history.filter(entry => entry.outcome === "deferred").map(entry => entry.path), [path]);
+});

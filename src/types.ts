@@ -6,9 +6,10 @@ export type CacheEntry = { key: string; version: Version };
 export type ScanCache = Map<string, CacheEntry>;
 export type Snapshot = Map<string, Version>;
 export type Action = "upload"|"download"|"delete-local"|"delete-remote"|"skip";
-export interface Step { path: string; local?: Version; remote?: Version; action: Action; reason: string; conflict: boolean }
+export interface Step { path: string; local?: Version; remote?: Version; action: Action | "defer"; reason: string; conflict: boolean }
 export interface Plan { baselineSize?: number; limits?: Limits; scope: string; steps: Step[]; large: boolean }
 export interface Store {
+ downloadBlockReason?(path: string): string | undefined;
  preflightWrite?(path: string, original: Uint8Array, data: Uint8Array, signal: AbortSignal): void;
  checkEdits?(path: string, data: Uint8Array | null): void;
  recover?(signal: AbortSignal): Promise<void>;

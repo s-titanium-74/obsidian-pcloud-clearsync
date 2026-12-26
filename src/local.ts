@@ -36,6 +36,18 @@ export class Local implements Store {
         this.adapter = app.vault.adapter;
     }
 
+    downloadBlockReason(path: string): string | undefined {
+        if (!Platform.isAndroidApp) return;
+        const encoder = new TextEncoder();
+        for (const name of path.split("/")) {
+            const size = encoder.encode(name).byteLength;
+            if (size > 255) {
+                return `A file or folder name uses ${size} UTF-8 bytes. Shorten it to 255 bytes or less for Android, then sync again.`;
+            }
+        }
+        return undefined;
+    }
+
     excludes(path: string): boolean {
         const config = this.app.vault.configDir.normalize("NFC").toUpperCase();
         const candidate = path.normalize("NFC").toUpperCase();
@@ -393,23 +405,7 @@ export class Local implements Store {
             checkSignal(signal);
             if (!expected || !original) {
                 this.checkEdits(path, null);
-                try {
-                    await this.rename(stage, path);
-                } catch (error) {
-                    if (!Platform.isAndroidApp) throw error;
-                    // A rejected rename can still have changed either path. Only
-                    // retry an intact stage into a destination that is still absent.
-                    checkSignal(signal);
-                    await this.expect(stage, after);
-                    await this.verify(path, undefined, signal);
-                    checkSignal(signal);
-                    this.checkEdits(path, null);
-                    try {
-                        await this.app.vault.createBinary(path, data.slice().buffer);
-                    } catch {
-                        throw new SafeError("Android could not rename or create the download. Check the destination and free space before retrying.");
-                    }
-                }
+                await this.rename(stage, path);
                 await this.verify(path, after, signal);
                 return;
             }

@@ -188,6 +188,10 @@ function renderReview(dialog: OperationModal, engine: Engine, plan: Plan, choice
     if (step.action === "skip") continue;
     const row = list.createDiv({ cls: "pcloud-clearsync-review-row" });
     row.createEl("strong", { text: step.path });
+    if (step.action === "defer") {
+      row.createEl("p", { text: "Deferred — " + step.reason });
+      continue;
+    }
     row.createEl("p", { text: `Suggested: ${labels[step.action]}${step.conflict ? " · Conflict" : ""} — ${step.reason}` });
     row.createEl("p", { text: `Local: ${description(step.local)}` });
     row.createEl("p", { text: `pCloud: ${description(step.remote)}` });

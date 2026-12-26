@@ -336,3 +336,26 @@ test("first review only confirms a successful plan without pending decisions", a
     assert.equal(reports.some(r => r.reviewed && r.outcome === "clean"), matched || kind === "upload");
   }
 });
+
+test("blocked Android paths show a reason without an override and stay pending after review", async () => {
+  const {showSync, nodes, button} = setup();
+  const reason = "Name exceeds 255 UTF-8 bytes.";
+  const plan = {large:false, steps:[
+    {path:"long.md", remote:version, action:"defer", reason, conflict:false},
+    {path:"ok.md", remote:version, action:"download", reason:"New file", conflict:false},
+  ]};
+  const results = [];
+  const engine = {preview: async () => plan, apply: async () => 0};
+  const done = showSync({}, {id:1, path:"/test"}, engine, options,
+    new AbortController().signal, (message, state) => results.push({message, state}));
+  await tick();
+  assert.ok(button("Deferred — " + reason));
+  assert.equal(nodes.filter(n => n.tag === "select").length, 1);
+  assert.ok(nodes.some(n => n.text?.includes("1 downloads") && n.text.includes("1 deferred")));
+  button("Apply plan").onclick();
+  await tick();
+  assert.equal(results.at(-1).state, "pending");
+  assert.match(results.at(-1).message, /1 deferred/);
+  button("Close").onclick();
+  await done;
+});
