@@ -55,7 +55,7 @@ Policies select a whole file. Large changes always require confirmation. Closing
 - The entire eligible vault syncs with one folder. Hidden paths and the vault configuration directory are excluded. Avoid symbolic links. Switching folders changes which sync history applies.
 - On first sync, files found on only one side copy to the other. Different contents at the same path create a conflict. Later, deleting a file removes its unchanged counterpart. If the other copy was edited, automatic conflict resolution restores the edit. See [sync rules](docs/sync.md).
 - ClearSync defers changes to notes with unsaved edits. Before overwriting or deleting a file, it saves a verified copy on the device running sync. **History and recovery** can [restore a separate copy](docs/recovery.md). Backups default to 30 days with a 1 GiB limit per sync location. Keep independent backups.
-- ClearSync can [check uploads using pCloud metadata](docs/cloud.md) and read the uploaded bytes on the next scan. A same-size transfer error can go unnoticed during upload and appear as a remote edit later.
+- ClearSync [compares uploads with the checksum pCloud reports](docs/cloud.md) before replacing a file. If pCloud returns no checksum, the next scan reads the uploaded bytes. A same-size transfer error can then go unnoticed during upload and appear as a remote edit later.
 
 ## Performance and mobile data
 
@@ -67,7 +67,7 @@ A scan with a complete cache and no changes can use one request. That request st
 | 1,000 | 2,003 | 1 | 162 KB |
 | 10,000 | 20,003 | 1 | 1.64 MB |
 
-In a simulation with identical files on both sides, seven later changes took 58 requests at each size. The next preview took 10 requests because it read back three uploads. Listing sizes are simulated response bodies. Actual mobile data use varies with compression, file names and network overhead. See [scale results and data volumes](docs/scale.md) and the [before-and-after comparison](docs/sync-io.md).
+In a simulation with identical files on both sides, seven later changes took 58 requests at each size. The next preview took one request because pCloud's checksums had already verified the three uploads. Listing sizes are simulated response bodies. Actual mobile data use varies with compression, file names and network overhead. See [scale results and data volumes](docs/scale.md) and the [before-and-after comparison](docs/sync-io.md).
 
 On a metered connection, start with manual checks and leave frequent interval checks off. Large vaults can exceed the [saved cache](docs/performance.md). **ClearSync for pCloud: Clear scan cache** forces fresh reads on the next scan.
 

@@ -3,6 +3,7 @@ import { getContent, post, postContentLink, request, httpFailure, ApiError, Requ
 import { pool, serial } from "./pool";
 import { checkSignal, excluded, registerPath, same, validatePath, version } from "./paths";
 import type { Root, Session, Snapshot, Store, Version, ScanCache } from "./types";
+import { matchesChecksums } from "./checksum";
 
 interface Entry {
   name: string;
@@ -82,6 +83,7 @@ const parallelBytes = 24 * 1024 * 1024;
 
 export class Cloud implements Store {
   cacheHits = 0;
+  private checksumsUnavailable = false;
   private applying = false;
   private readonly scanned = new Map<string, Entry>();
   private readonly recent = new Map<string, { key: string; data: Uint8Array }>();
@@ -425,6 +427,27 @@ export class Cloud implements Store {
     return target;
   }
 
+  // The checksums in an upload response are undocumented, so ask once if they are missing.
+  private async attest(reported: unknown, staged: Entry, data: Uint8Array, sha256: string,
+    signal: AbortSignal): Promise<boolean | undefined> {
+    const inline = isList(reported) && reported.length === 1 ? reported[0] : undefined;
+    const result = await matchesChecksums(inline, data, sha256);
+    if (result !== undefined || this.checksumsUnavailable) return result;
+    try {
+      const response = await post<Metadata>(this.session.region, "checksumfile",
+        { fileid: String(staged.fileid), access_token: this.session.token }, signal, 20_000);
+      // A file that changed meanwhile fails the recheck before the rename.
+      if (!response.metadata || !equalEntry(staged, response.metadata)) return undefined;
+      const checked = await matchesChecksums(response, data, sha256);
+      if (checked !== undefined) return checked;
+    } catch {
+      checkSignal(signal);
+    }
+    // The next scan reads the file back. Do not repeat a useless request for every file.
+    this.checksumsUnavailable = true;
+    return undefined;
+  }
+
   async write(path: string, data: Uint8Array, expected: Version | undefined, signal: AbortSignal): Promise<"verified"> {
     // Resolve the parent once before staging. Never create missing ancestors for an overwrite.
     const target = await this.recheck(path, expected, signal, !expected);
@@ -436,7 +459,7 @@ export class Cloud implements Store {
     body.append("nopartial", "1");
     body.append("renameifexists", "1");
     body.append("file", new Blob([new Uint8Array(data)]), stage);
-    const uploaded = await post<{ metadata?: Entry[] }>(this.session.region, "uploadfile", body, signal);
+    const uploaded = await post<{ metadata?: Entry[]; checksums?: unknown }>(this.session.region, "uploadfile", body, signal);
     if (!Array.isArray(uploaded.metadata) || uploaded.metadata.length !== 1) {
       throw new ApiError("Invalid staged pCloud upload response.");
     }
@@ -444,11 +467,13 @@ export class Cloud implements Store {
     verifyEntry(staged, target.parent);
     if (staged.name !== stage || staged.isfolder) throw new ApiError("Unexpected staged pCloud file.");
     const fast = this.applying && cacheKey(staged) !== null;
-    const intended = fast ? undefined : await version(data, null);
+    const intended = await version(data, null);
     if (staged.size !== data.byteLength ||
-        (intended && !same(await version(await this.download(staged, signal), null), intended))) {
+        (!fast && !same(await version(await this.download(staged, signal), null), intended))) {
       throw new ApiError("Staged pCloud upload failed verification.");
     }
+    const attested = fast ? await this.attest(uploaded.checksums, staged, data, intended.hash, signal) : undefined;
+    if (attested === false) throw new ApiError("Staged pCloud upload failed verification.");
     const current = await this.recheck(path, expected, signal, false, fast ? staged : undefined);
     if (!current || current.parent !== target.parent) throw new ApiError("pCloud target folder changed.");
     try {
@@ -473,12 +498,15 @@ export class Cloud implements Store {
           throw new ApiError("pCloud replacement failed verification.");
         }
         checkSignal(signal);
-        // The provider hash links the two names but cannot attest to our SHA-256.
-        this.cache.delete(path);
+        // The provider hash links the two names. Only a matching checksum ties them to our bytes.
+        const key = cacheKey(entry);
+        if (attested && key !== null && key === cacheKey(staged)) {
+          this.cache.set(path, { key, version: { ...intended, mtime: mtime(entry) } });
+        } else this.cache.delete(path);
         return "verified";
       }
       const actual = await version(await this.download(entry, signal), mtime(entry));
-      if (!same(actual, intended ?? await version(data, null))) throw new ApiError("pCloud replacement failed verification.");
+      if (!same(actual, intended)) throw new ApiError("pCloud replacement failed verification.");
       checkSignal(signal);
       const key = cacheKey(entry);
       if (key !== null) this.cache.set(path, { key, version: actual });

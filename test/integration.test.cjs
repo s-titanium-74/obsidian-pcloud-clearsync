@@ -1,6 +1,7 @@
 const vaultApp = require("./vault.cjs");
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
+const { createHash } = require("node:crypto");
 const fs = require("node:fs/promises");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
@@ -67,6 +68,10 @@ function vaultAdapter(root) {
 class FakePcloud {
   listings = [];
   recursive = true;
+  // pCloud returned these fields for the EU. The US returns MD5 instead of SHA-256.
+  checksums(data) {
+    return { sha1: createHash("sha1").update(data).digest("hex"), sha256: createHash("sha256").update(data).digest("hex") };
+  }
   listing(folder, expand) {
     const contents = [...this.entries.values()]
       .filter(entry => entry.metadata.parentfolderid === folder.folderid)
@@ -127,6 +132,7 @@ class FakePcloud {
       }
       case "/getfilelink": return response({ hosts: ["c12.pcloud.com"], path: "/" + fileid });
       case "/stat": return response({ metadata: file.metadata });
+      case "/checksumfile": return response({ ...this.checksums(file.data), metadata: file.metadata });
       case "/createfolder": {
         this.mutations++;
         return response({ metadata: this.entries.get(this.folder(folderid, fields.get("name"))).metadata });
@@ -135,7 +141,7 @@ class FakePcloud {
         this.mutations++;
         const part = fields.get("file");
         const metadata = this.file(folderid, part.name, new Uint8Array(await part.arrayBuffer()));
-        return response({ metadata: [metadata] });
+        return response({ metadata: [metadata], checksums: [this.checksums(this.entries.get(metadata.fileid).data)] });
       }
       case "/renamefile": {
         this.mutations++;
@@ -321,12 +327,8 @@ test("restored scans detect same-size edits made while the app was closed", asyn
   assert.ok(clean.steps.every(step => step.action === "skip"));
   await again.engine.apply(clean, false, 30, signal, () => {});
   const endpoints = () => requests.mock.calls.map(c => new URL(c.arguments[0]).pathname);
-  // A metadata-only install is rehashed once, even across a restart.
-  assert.equal(restarted.maps.remote.has("device.md"), false);
-  assert.deepEqual(endpoints(), ["/listfolder", "/getfilelink",
-    "/" + provider.child(rootId, "device.md").metadata.fileid, "/stat"]);
-  requests.mock.resetCalls();
-  await again.engine.preview(false, signal);
+  // The upload matched pCloud's checksum, so nothing is read back after a restart.
+  assert.equal(restarted.maps.remote.has("device.md"), true);
   assert.deepEqual(endpoints(), ["/listfolder"]);
 });
 
@@ -380,7 +382,10 @@ for (const fault of ["none", "edit", "move", "stage", "installed", "missing hash
       const downloads = calls.filter(op => op === "/getfilelink").length;
       if (fault === "none") {
         assert.equal(downloads, 1, "only download the old version for backup");
-        assert.equal(cache.has(path), false);
+        assert.equal(calls.includes("/checksumfile"), false);
+        const { metadata, data } = provider.child(folder, "file.md");
+        assert.deepEqual(cache.get(path).version, {
+          hash: provider.checksums(data).sha256, size: data.length, mtime: Date.parse(metadata.modified) });
       } else assert.ok(downloads >= 2, "missing metadata requires content verification");
     } else {
       await assert.rejects(apply());
@@ -394,6 +399,82 @@ for (const fault of ["none", "edit", "move", "stage", "installed", "missing hash
     const backup = history.find(item => item.path === path && item.backup);
     assert.ok(backup);
     assert.equal(await adapter.read(await archive.restore(backup.backup, signal)), "original");
+  });
+}
+
+const wrong = { sha1: "0".repeat(40), sha256: "0".repeat(64) };
+for (const [name, { inline, requested, asked = 0, cached = false, error, after }] of Object.entries({
+  "US fields": { inline: ({ sha1 }) => ({ sha1, md5: "0".repeat(32) }), cached: true },
+  "uppercase SHA-1": { inline: ({ sha1 }) => ({ sha1: sha1.toUpperCase() }), cached: true },
+  "a different SHA-1": { inline: sums => ({ ...sums, sha1: wrong.sha1 }), error: /failed verification/ },
+  "a different SHA-256": { inline: sums => ({ ...sums, sha256: wrong.sha256 }), error: /failed verification/ },
+  "no upload checksums": { inline: () => undefined, requested: sums => sums, asked: 2, cached: true },
+  "malformed upload checksums": { inline: () => ({ sha1: 7, sha256: "abc" }), requested: sums => sums, asked: 2, cached: true },
+  "a different requested checksum": { inline: () => undefined, requested: () => wrong, asked: 1, error: /failed verification/ },
+  "a checksum request without checksums": { inline: () => undefined, requested: () => ({}), asked: 1 },
+  "a failed checksum request": { inline: () => undefined, requested: () => ({ result: 5000 }), asked: 1 },
+  "a cancelled checksum request": { inline: () => undefined, requested: "cancel", asked: 1, error: /cancelled/i },
+  "other metadata in the checksum response": { inline: () => undefined, requested: sums => ({ ...sums, metadata: {} }), asked: 2 },
+  "a modification time changed by the rename": { inline: sums => sums, after: "modified" },
+})) {
+  test("uploads with " + name, async t => {
+    const root = await fs.mkdtemp(join(tmpdir(), "clearsync-checksum-"));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const app = vaultApp(Object.assign(new FileSystemAdapter(), vaultAdapter(root)));
+    await app.vault.adapter.mkdir(".obsidian");
+    const provider = new FakePcloud();
+    const folder = provider.folder(-1, "selected");
+    const controller = new AbortController();
+    const calls = [];
+    t.mock.method(global, "fetch", async (href, options) => {
+      const op = new URL(href).pathname;
+      calls.push(op);
+      const response = await provider.fetch(href, options);
+      if (op === "/renamefile" && after === "modified") {
+        provider.child(folder, options.body.get("toname")).metadata.modified = "Tue, 01 Dec 2026 12:00:00 +0000";
+      }
+      if (op !== "/uploadfile" && op !== "/checksumfile") return response;
+      const payload = await response.json();
+      if (op === "/uploadfile") {
+        const sums = inline(payload.checksums[0]);
+        if (sums) payload.checksums = [sums];
+        else delete payload.checksums;
+        return new Response(JSON.stringify(payload));
+      }
+      if (requested === "cancel") {
+        controller.abort();
+        throw new Error("aborted");
+      }
+      const { result, metadata, ...sums } = payload;
+      return new Response(JSON.stringify({ result, metadata, ...requested(sums) }));
+    });
+    const cache = new Map();
+    const cloud = new Cloud({ region: "EU", account: "1", token: "mock-token" }, { id: folder, path: "/selected" },
+      undefined, undefined, cache);
+    const archive = new Archive(app, "fixture:EU-1-" + folder);
+    const engine = new Engine(new Local(app), cloud, archive);
+    for (const path of ["a.md", "b.md"]) await app.vault.adapter.write(path, "text of " + path);
+    const run = engine.apply(await engine.preview(false, signal), true, 30, controller.signal, () => {});
+    if (error) await assert.rejects(run, error);
+    else await run;
+    const requests = () => calls.filter(op => op === "/checksumfile").length;
+    // Uploads already in progress can each ask before the first answer arrives.
+    if (asked === 1) assert.ok(requests() >= 1 && requests() <= 2);
+    else assert.equal(requests(), asked);
+    assert.equal(calls.includes("/renamefile"), !error, "a rejected upload never replaces the target");
+    assert.equal((await archive.snapshot()).size, error ? 0 : 2);
+    assert.equal(cache.size, cached ? 2 : 0);
+    assert.equal(calls.includes("/getfilelink"), false);
+    if (error) return;
+    calls.length = 0;
+    const next = await engine.preview(false, signal);
+    assert.ok(next.steps.every(step => step.action === "skip"));
+    assert.equal(calls.filter(op => op === "/getfilelink").length, cached ? 0 : 2);
+    if (asked !== 1) return;
+    await app.vault.adapter.write("c.md", "later upload");
+    await engine.apply(await engine.preview(false, signal), true, 30, signal, () => {});
+    assert.ok(calls.includes("/uploadfile"));
+    assert.equal(requests(), 0, "a useless request is not repeated");
   });
 }
 

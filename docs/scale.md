@@ -1,6 +1,6 @@
 # Sync performance by vault size
 
-These measurements cover [ClearSync at e36fa8a](https://github.com/s-titanium-74/obsidian-pcloud-clearsync/tree/e36fa8a19c16bbd51d0cb08dd0238471422acbcb) using simulated pCloud responses. See [all 54 phase measurements](scale-results-73.csv) and the [comparison with the previous implementation](sync-io.md).
+These measurements cover [ClearSync at e36fa8a](https://github.com/s-titanium-74/obsidian-pcloud-clearsync/tree/e36fa8a19c16bbd51d0cb08dd0238471422acbcb) using simulated pCloud responses. See [all 54 phase measurements](scale-results-73.csv) and the [comparison with the previous implementation](sync-io.md). Uploads are now [verified by checksum](cloud.md), so the following preview takes one request instead of 10. The tables keep the original measurements.
 
 ## What costs data?
 
