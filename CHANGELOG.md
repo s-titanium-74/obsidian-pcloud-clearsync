@@ -1,7 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.1.2 Beta
 
+- Check each upload against the checksum pCloud returns and stop before replacing the existing file if it differs. The next preview no longer downloads verified uploads again. See [upload checks](docs/cloud.md).
+- Scan the vault and pCloud at the same time.
+- Save the scan cache once per automatic sync. If the app closes during a sync, up to 16 recently downloaded files may be downloaded again.
 - Reuse the contents of the file being applied. Files that exceed the shared download buffer are downloaded once in preview and once during apply, instead of up to four times.
 - Apply up to three files in parallel. Local replacements, backups and sync state are still written one at a time, and selected conflicts still wait for independent changes.
 - Download up to six files in parallel during preview. Reduce this after throttling or server errors and retry the affected files.

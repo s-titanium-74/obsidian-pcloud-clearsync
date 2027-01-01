@@ -1,5 +1,7 @@
 # Preview verification and release gates
 
+**0.1.2 Beta.** The merged changes passed a synthetic test on Windows with a real US app-folder connection, covering uploads up to 12 MiB, downloads, deletions in both directions, a plugin reload and an upload corrupted in transit. See the [results](https://github.com/s-titanium-74/obsidian-pcloud-clearsync/pull/109#issuecomment-8278321707). That test used the production client ID in a local build. The packaged release, the EU region and Android have not been tested with this version. On Android, watch memory use during the first sync of a large vault, because more files are transferred at once.
+
 **0.1.1 Beta.** Windows and Android remain supported. Automated tests cover Android name limits and deferred downloads. Physical device checks for this build are pending on both platforms. On Android, review a batch containing a 261-byte filename, check that other files sync, then shorten the name and confirm the remaining download.
 
 **0.1.0 Beta device evidence.** The latest device tests used the production public client ID with a dedicated app folder. The app's consent screen and actual access define its permissions. Never use live notes, your primary account or personal attachments for these tests.
