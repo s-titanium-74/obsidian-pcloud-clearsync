@@ -25,11 +25,18 @@ declare const require: (name: string) => {
     };
 };
 
+// Desktop scans mostly wait on file metadata. Mobile reads every file and has less memory.
+const desktopReads = 16;
+const mobileReads = 4;
+const parallelBytes = 24 * 1024 * 1024;
+
 const lock = Symbol.for("pcloud-clearsync.local-write");
 
 export class Local implements Store {
     cacheHits = 0;
     private readonly adapter: DataAdapter;
+    private readingBytes = 0;
+    private waiting: (() => void)[] = [];
 
     constructor(private readonly app: App, private readonly status?: SyncStatus,
         private readonly cache?: ScanCache) {
@@ -95,6 +102,20 @@ export class Local implements Store {
         return { size: adapterStat.size, mtime: adapterStat.mtime, key };
     }
 
+    // Hold at most parallelBytes of scanned contents. A larger file is read alone.
+    private async reserve<T>(size: number, read: () => Promise<T>): Promise<T> {
+        while (this.readingBytes && this.readingBytes + size > parallelBytes) {
+            await new Promise<void>(resolve => this.waiting.push(resolve));
+        }
+        this.readingBytes += size;
+        try {
+            return await read();
+        } finally {
+            this.readingBytes -= size;
+            for (const resume of this.waiting.splice(0)) resume();
+        }
+    }
+
     private async scanFile(path: string, signal: AbortSignal): Promise<CacheEntry | { version: Version; key?: undefined }> {
         checkSignal(signal);
         const before = await this.scanMetadata(path);
@@ -104,6 +125,11 @@ export class Local implements Store {
             this.cacheHits++;
             return { key: before.key, version: { ...cached.version } };
         }
+        return this.reserve(before.size, () => this.hashFile(path, before, signal));
+    }
+
+    private async hashFile(path: string, before: Metadata, signal: AbortSignal) {
+        checkSignal(signal);
         const data = new Uint8Array(await this.adapter.readBinary(path));
         const after = await this.scanMetadata(path);
         if (before.mtime !== after.mtime || before.size !== after.size || after.size !== data.length
@@ -144,11 +170,12 @@ export class Local implements Store {
             for (const path of folders) registerPath(result, path, true);
             // A listing validates names and collisions once for all its direct children.
             // Read in bounded batches, waiting for all outstanding reads even after an error.
-            for (let index = 0; index < files.length; index += 4) {
-                const batch = files.slice(index, index + 4);
-                const reads = await Promise.allSettled(batch.map(path => this.scanFile(path, signal)));
-                for (let offset = 0; offset < reads.length; offset++) {
-                    const read = reads[offset];
+            const reads = Platform.isDesktopApp ? desktopReads : mobileReads;
+            for (let index = 0; index < files.length; index += reads) {
+                const batch = files.slice(index, index + reads);
+                const results = await Promise.allSettled(batch.map(path => this.scanFile(path, signal)));
+                for (let offset = 0; offset < results.length; offset++) {
+                    const read = results[offset];
                     if (read.status === "rejected") throw read.reason;
                     const entry = read.value;
                     result.set(batch[offset], entry.version);

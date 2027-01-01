@@ -354,7 +354,7 @@ async function main() {
       const current = measure.current;
       assert.ok(current.peakRequests <= 6);
       assert.ok(current.peakDownloads <= 6);
-      assert.ok(current.peakLocalReads <= 4);
+      assert.ok(current.peakLocalReads <= 16);
       console.log(JSON.stringify({
         phase: label, elapsedMs, ...current, ...detail, ...cacheStorage(),
         localCache: scans.local.size, remoteCache: scans.remote.size,

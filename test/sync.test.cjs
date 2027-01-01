@@ -582,3 +582,39 @@ test("only new downloads reuse the immediately preceding source read", async () 
     assert.equal(remote.reads, 5);
     assert.deepEqual(archive.backups, [["a.md", "new"]]);
 });
+
+for (const desktop of [true, false]) {
+    test(`local scans bound parallel reads and bytes on ${desktop ? "desktop" : "mobile"}`, async () => {
+        const mib = 1024 * 1024;
+        const sizes = new Map(Array.from({length: 40}, (_, i) => [`small-${i}.md`, 1]));
+        for (const [name, size] of [["a.bin", 10], ["b.bin", 10], ["c.bin", 10], ["d.bin", 30], ["e.bin", 1]]) sizes.set(name, size * mib);
+        let count = 0, held = 0, peak = 0, started = 0, failing = false;
+        const adapter = {
+            stat: async path => path ? {type: "file", size: sizes.get(path), mtime: 1} : {type: "folder"},
+            list: async () => ({files: [...sizes.keys()], folders: []}),
+            readBinary: async path => {
+                const size = sizes.get(path);
+                started++; count++; held += size;
+                peak = Math.max(peak, count);
+                assert.ok(held <= 24 * mib || count === 1, "contents held by parallel reads stay bounded");
+                await new Promise(resolve => setTimeout(resolve, 2));
+                count--; held -= size;
+                if (failing) throw new Error("unreadable");
+                return new ArrayBuffer(size);
+            },
+        };
+        // Without a base path even the desktop scan reads every file.
+        const {Local} = load("local", {obsidian: {Platform: {isDesktopApp: desktop}}});
+        const local = new Local({vault: {configDir: ".obsidian", adapter}});
+        assert.equal((await local.scan(signal)).size, sizes.size);
+        const limit = desktop ? 16 : 4;
+        assert.equal(peak, limit);
+        failing = true;
+        started = 0;
+        await assert.rejects(local.scan(signal), /unreadable/);
+        assert.equal(started, limit, "no later batch starts");
+        assert.equal(count, 0, "outstanding reads settle first");
+        failing = false;
+        assert.equal((await local.scan(signal)).size, sizes.size);
+    });
+}
