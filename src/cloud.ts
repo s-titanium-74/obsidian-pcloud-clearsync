@@ -1,5 +1,6 @@
 import { isList } from "./validation";
-import { getContent, post, postContentLink, request, ApiError, RequestFailure, type NativeDownload } from "./api";
+import { getContent, post, postContentLink, request, httpFailure, ApiError, RequestFailure, type NativeDownload } from "./api";
+import { pool, serial } from "./pool";
 import { checkSignal, excluded, registerPath, same, validatePath, version } from "./paths";
 import type { Root, Session, Snapshot, Store, Version, ScanCache } from "./types";
 
@@ -75,7 +76,8 @@ function cacheKey(entry: Entry): string | null {
   return JSON.stringify([entry.fileid, entry.parentfolderid, entry.size, entry.modified, entry.hash]);
 }
 
-const parallelDownloads = 3;
+// Browsers allow six connections per host.
+const parallelDownloads = 6;
 const parallelBytes = 24 * 1024 * 1024;
 
 export class Cloud implements Store {
@@ -84,6 +86,9 @@ export class Cloud implements Store {
   private readonly scanned = new Map<string, Entry>();
   private readonly recent = new Map<string, { key: string; data: Uint8Array }>();
   private recentBytes = 0;
+  // Files being applied are already in memory, whatever their size.
+  private readonly active = new Map<string, { key: string; data: Uint8Array }>();
+  private readonly creating = serial();
 
   beginApply(): void {
     this.applying = true;
@@ -94,9 +99,18 @@ export class Cloud implements Store {
     this.scanned.clear();
     this.recent.clear();
     this.recentBytes = 0;
+    this.active.clear();
   }
 
-  // Only retain small, verified downloads until this engine completes apply.
+  release(path: string): void {
+    this.active.delete(path);
+    const saved = this.recent.get(path);
+    if (!saved) return;
+    this.recent.delete(path);
+    this.recentBytes -= saved.data.byteLength;
+  }
+
+  // Only retain small, verified scan downloads until apply finishes their file.
   private remember(path: string, key: string | null, data: Uint8Array): void {
     if (!key || this.recent.size >= 256 || this.recent.has(path) ||
         this.recentBytes + data.byteLength > 8 * 1024 * 1024) return;
@@ -199,7 +213,7 @@ export class Cloud implements Store {
     const data = this.nativeDownload
       ? await getContent(url, this.nativeDownload, signal)
       : await request(url, { method: "GET" }, signal, async response => {
-        if (!response.ok) throw new ApiError("pCloud content download failed (HTTP " + response.status + ").");
+        if (!response.ok) throw httpFailure("pCloud content download failed (HTTP " + response.status + ").", response.status);
         return new Uint8Array(await response.arrayBuffer());
       });
     if (data.byteLength !== entry.size) throw new ApiError("Incomplete pCloud file download.");
@@ -276,48 +290,22 @@ export class Cloud implements Store {
       const misses = pending.reduce((n, file) => n + Number(this.cache.get(file.path)?.key !== file.key), 0);
       const verifyTree = recursive && misses >= 16 && misses * 2 >= pending.length &&
         pending.every(file => file.key !== null);
-      let batch: typeof pending = [];
-      let bytes = 0;
-      const flush = async () => {
-        checkSignal(signal);
-        const controller = new AbortController();
-        const cancel = () => controller.abort();
-        signal.addEventListener("abort", cancel, { once: true });
-        const tasks = batch.map(async ({ path, entry }) => {
-          const bytes = verifyTree ? await this.fetchBytes(entry, controller.signal)
-            : await this.download(entry, controller.signal);
-          const result = await version(bytes, mtime(entry));
-          checkSignal(controller.signal);
-          versions.set(path, result);
-          this.remember(path, cacheKey(entry), bytes);
-        });
-        try {
-          await Promise.all(tasks);
-        } catch (error) {
-          controller.abort();
-          await Promise.allSettled(tasks);
-          throw error;
-        } finally {
-          signal.removeEventListener("abort", cancel);
-        }
-        batch = [];
-        bytes = 0;
-      };
-      for (const file of pending) {
-        const cached = this.cache.get(file.path);
-        if (file.key !== null && cached?.key === file.key) {
+      const downloads: { path: string; entry: Entry; size: number }[] = [];
+      for (const { path, entry, key } of pending) {
+        const cached = this.cache.get(path);
+        if (key !== null && cached?.key === key) {
           this.cacheHits++;
-          versions.set(file.path, cached.version);
-          continue;
-        }
-        // Large files run alone. Digests and downloads hold complete buffers.
-        if (batch.length && (batch.length === parallelDownloads || bytes + file.entry.size! > parallelBytes)) {
-          await flush();
-        }
-        batch.push(file);
-        bytes += file.entry.size!;
+          versions.set(path, cached.version);
+        } else downloads.push({ path, entry, size: entry.size! });
       }
-      if (batch.length) await flush();
+      // Digests and downloads hold complete buffers, so large files run alone.
+      await pool(downloads, parallelDownloads, parallelBytes, signal, async ({ path, entry }, active) => {
+        const bytes = verifyTree ? await this.fetchBytes(entry, active) : await this.download(entry, active);
+        const result = await version(bytes, mtime(entry));
+        checkSignal(active);
+        versions.set(path, result);
+        this.remember(path, cacheKey(entry), bytes);
+      });
       checkSignal(signal);
       if (verifyTree) {
         const latest = await this.scanListing(signal);
@@ -356,6 +344,20 @@ export class Cloud implements Store {
     return matches[0];
   }
 
+  // Parallel uploads can need the same new folder. Look again once it is this call's turn.
+  private createSubfolder(parent: number, name: string, signal: AbortSignal): Promise<Entry> {
+    return this.creating(async () => {
+      checkSignal(signal);
+      let entry = this.find(await this.list(parent, signal), name);
+      if (!entry) {
+        await this.call<Metadata>("createfolder", { folderid: String(parent), name }, signal);
+        entry = this.find(await this.list(parent, signal), name);
+      }
+      if (!entry) throw new ApiError("Could not establish pCloud subfolder.");
+      return entry;
+    });
+  }
+
   private async locate(path: string, signal: AbortSignal, create = false, staged?: Entry):
     Promise<{ parent: number; name: string; entry: Entry | undefined } | null> {
     validatePath(path);
@@ -369,9 +371,7 @@ export class Cloud implements Store {
       visited.add(parent);
       let entry = this.find(await this.list(parent, signal), segment);
       if (!entry && create) {
-        await this.call<Metadata>("createfolder", { folderid: String(parent), name: segment }, signal);
-        entry = this.find(await this.list(parent, signal), segment);
-        if (!entry) throw new ApiError("Could not establish pCloud subfolder.");
+        entry = await this.createSubfolder(parent, segment, signal);
       }
       if (!entry) return null;
       if (!entry.isfolder) throw new ApiError("pCloud file blocks a sync folder.");
@@ -396,8 +396,12 @@ export class Cloud implements Store {
     const key = cacheKey(entry);
     const saved = this.recent.get(path);
     if (saved && saved.key === key) return saved.data.slice();
+    const held = this.active.get(path);
+    if (held && held.key === key) return held.data;
+    this.active.delete(path);
     const data = await this.download(entry, signal);
-    this.remember(path, key, data);
+    // Share this buffer instead of copying a large file. The engine hashes every read.
+    if (key !== null) this.active.set(path, { key, data });
     return data;
   }
 

@@ -448,7 +448,7 @@ test("remote scan bounds concurrent downloads and discards aborted batches", asy
   };
   assert.equal((await cloud.scan(signal())).size, entries.length);
   assert.equal(downloads, entries.length);
-  assert.equal(peak, 3);
+  assert.equal(peak, 6);
   assert.equal(cache.size, entries.length);
   assert.deepEqual([...cache.keys()], entries.map(entry => entry.name));
   await cloud.scan(signal());
@@ -458,13 +458,14 @@ test("remote scan bounds concurrent downloads and discards aborted batches", asy
   await assert.rejects(cloud.scan(signal()), /transport or response failed/);
   assert.equal(active, 0);
   assert.equal(cache.size, 0);
-  assert.equal(downloads, entries.length + 3);
+  // Six at once, then three and finally one before giving up.
+  assert.equal(downloads, entries.length + 10);
   fail = false;
   controller = new AbortController();
   await assert.rejects(cloud.scan(controller.signal), /cancelled/);
   assert.equal(active, 0);
   assert.equal(cache.size, 0);
-  assert.equal(downloads, entries.length + 6);
+  assert.equal(downloads, entries.length + 16);
   controller = undefined;
   await cloud.scan(signal());
   assert.equal(cache.size, entries.length);

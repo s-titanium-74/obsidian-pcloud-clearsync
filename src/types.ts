@@ -16,6 +16,8 @@ export interface Store {
  scan(signal: AbortSignal): Promise<Snapshot>;
  beginApply?(): void;
  endApply?(): void;
+ // Drop any contents retained for a file once its step has finished.
+ release?(path: string): void;
  // A preliminary read is always followed by a fresh check before changing either side.
  read(path: string, signal: AbortSignal, preliminary?: boolean): Promise<Uint8Array | null>;
  // Recheck expected (undefined = absent) immediately before commit.

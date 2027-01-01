@@ -10,7 +10,7 @@ const {createHash} = require("node:crypto");
 globalThis.crypto ??= require("node:crypto").webcrypto;
 const {outputFiles} = buildSync({
   stdin: {
-    contents: ["engine", "cloud", "local", "archive"].map(name => "export * from './" + name + "';").join("\n"),
+    contents: ["engine", "cloud", "local", "archive", "errors"].map(name => "export * from './" + name + "';").join("\n"),
     resolveDir: join(__dirname, "../src"),
   },
   bundle: true, platform: "browser", format: "cjs", write: false,
@@ -24,7 +24,7 @@ new Function("module", "exports", "require", outputFiles[0].text)(bundled, bundl
   if (id === "fs") return {promises: fs};
   throw new Error("Unexpected import " + id);
 });
-const {Engine, Cloud, Local, Archive} = bundled.exports;
+const {Engine, Cloud, Local, Archive, DeferredEdit} = bundled.exports;
 const signal = new AbortController().signal;
 const text = bytes => new TextDecoder().decode(bytes);
 
@@ -187,11 +187,18 @@ test("a cancelled run commits only completed paths and a fresh engine resumes", 
   await adapter.write("b.md", "new b");
   const plan = await run.preview();
   const cancel = new AbortController();
+  provider.beforeRequest = async (url, options) => {
+    // Keep the parallel upload of b.md in flight until the run is cancelled.
+    if (url.pathname !== "/uploadfile" || await options.body.get("file").text() !== "new b") return;
+    while (!cancel.signal.aborted) await new Promise(resolve => setTimeout(resolve, 2));
+    throw new Error("aborted");
+  };
   await assert.rejects(run.apply(plan, false, cancel.signal, progress => {
     if (progress.done === 1) cancel.abort();
   }), /cancelled/i);
   assert.equal(provider.content("a.md"), "new a");
   assert.equal(provider.content("b.md"), "old b");
+  provider.beforeRequest = async () => {};
   const restarted = start();
   const partial = await restarted.archive.snapshot();
   assert.notEqual(partial.get("a.md").hash, initial.get("a.md").hash);
@@ -405,4 +412,180 @@ test("a missing record and orphaned original block deletion planning", async t =
   await assert.rejects(start().preview(), /recovery|replacement|interrupted/i);
   assert.equal(await adapter.read(aside), "original");
   assert.equal(provider.content("note.md"), "original");
+});
+
+const until = async condition => { while (!condition()) await new Promise(resolve => setTimeout(resolve, 1)); };
+const names = (prefix, count) => Array.from({length: count}, (_, i) => `${prefix}${i}.bin`);
+const uploadText = async (url, options) =>
+  url.pathname === "/uploadfile" ? options.body.get("file").text() : undefined;
+
+test("a failed transfer lets parallel files finish and be recorded but starts nothing new", async t => {
+  const {adapter, provider, start, sync} = await fixture(t);
+  const files = names("f", 6);
+  const run = await sync(Object.fromEntries(files.map(name => [name, "old " + name])));
+  for (const name of files) await adapter.write(name, "new " + name);
+  const initial = await run.archive.snapshot();
+  const uploads = new Set();
+  let failed = false;
+  provider.beforeRequest = async (url, options) => {
+    const content = await uploadText(url, options);
+    if (!content) return;
+    uploads.add(content);
+    await until(() => uploads.size === 3);
+    if (content === "new f1.bin") { failed = true; throw new Error("fixture reset"); }
+    await until(() => failed);
+    await new Promise(resolve => setTimeout(resolve, 20));
+  };
+  const progress = [];
+  await assert.rejects(run.apply(await run.preview(), false, signal, p => progress.push(p.done)), /transport/);
+  assert.equal(uploads.size, 3);
+  assert.deepEqual(progress, [0, 0, 0, 1, 2]);
+  const saved = await run.archive.snapshot();
+  for (const [i, name] of files.entries()) {
+    const done = i === 0 || i === 2;
+    assert.equal(provider.content(name), (done ? "new " : "old ") + name);
+    assert.equal(saved.get(name).hash === initial.get(name).hash, !done);
+  }
+  provider.beforeRequest = async () => {};
+  const restarted = start();
+  await restarted.apply(await restarted.preview());
+  for (const name of files) assert.equal(provider.content(name), "new " + name);
+});
+
+test("conflicts wait for every independent change", async t => {
+  const {adapter, provider, sync} = await fixture(t);
+  const run = await sync({"a.bin": "old", "b.bin": "old", "c.bin": "old"});
+  await adapter.write("a.bin", "conflict local");
+  provider.file(provider.root, "a.bin", "conflict remote");
+  await adapter.write("b.bin", "new b");
+  await adapter.write("c.bin", "new c");
+  const order = [];
+  provider.beforeRequest = async (url, options) => {
+    const content = await uploadText(url, options);
+    if (!content) return;
+    order.push(content);
+    if (content === "new c") await new Promise(resolve => setTimeout(resolve, 40));
+  };
+  const plan = await run.preview();
+  assert.equal(plan.steps.find(step => step.path === "a.bin").action, "upload");
+  await run.apply(plan, true, signal, p => { if (p.path === "a.bin") assert.ok(p.done >= 2); });
+  assert.deepEqual(order.slice(0, 2).sort(), ["new b", "new c"]);
+  assert.equal(order[2], "conflict local");
+});
+
+test("parallel uploads create a shared new folder once", async t => {
+  const {adapter, provider, sync} = await fixture(t);
+  const run = await sync({});
+  await adapter.mkdir("new");
+  await adapter.mkdir("new/deep");
+  for (const name of names("new/deep/f", 3)) await adapter.write(name, name);
+  const created = [];
+  provider.beforeRequest = async (url, options) => {
+    if (url.pathname === "/createfolder") created.push(options.body.get("name"));
+    await new Promise(resolve => setTimeout(resolve, 2));
+  };
+  await run.apply(await run.preview());
+  assert.deepEqual(created, ["new", "deep"]);
+  const folder = provider.child(provider.child(provider.root, "new").metadata.folderid, "deep").metadata.folderid;
+  for (const name of names("f", 3)) assert.equal(text(provider.child(folder, name).data), "new/deep/" + name);
+});
+
+test("parallel backups cannot pass the storage limit together", async t => {
+  const {adapter, provider, sync} = await fixture(t);
+  const files = names("f", 3);
+  const run = await sync(Object.fromEntries(files.map(name => [name, "old!"])));
+  const retained = await run.archive.backup("prior.md", new TextEncoder().encode("prior"), "fixture");
+  for (const name of files) provider.file(provider.root, name, "remote " + name);
+  const stat = adapter.stat;
+  // Leave room for one 4-byte backup.
+  adapter.stat = async path => path.endsWith(retained + "/data")
+    ? {type: "file", size: 1024 * 1024 * 1024 - 6, mtime: 0} : stat(path);
+  await assert.rejects(run.apply(await run.preview()), /storage limit/i);
+  adapter.stat = stat;
+  const contents = await Promise.all(files.map(name => adapter.read(name)));
+  assert.equal(contents.filter(content => content !== "old!").length, 1);
+  assert.equal((await run.archive.history()).filter(e => e.backup).length, 2);
+});
+
+test("a source that changes while waiting for another local replacement is checked again", async t => {
+  const {adapter, provider, sync} = await fixture(t);
+  const run = await sync({});
+  provider.file(provider.root, "a.bin", "remote a");
+  provider.file(provider.root, "b.bin", "remote b");
+  const plan = await run.preview();
+  const write = run.local.write.bind(run.local);
+  const writes = [];
+  run.local.write = async (path, ...rest) => {
+    writes.push(path);
+    if (writes.length === 1) {
+      await new Promise(resolve => setTimeout(resolve, 150));
+      // The other file has passed its own check and is waiting for this one.
+      const other = path === "a.bin" ? "b.bin" : "a.bin";
+      provider.file(provider.root, other, "edited meanwhile");
+      await new Promise(resolve => setTimeout(resolve, 200));
+    }
+    return write(path, ...rest);
+  };
+  await assert.rejects(run.apply(plan), /changed after planning/);
+  assert.equal(writes.length, 1, "the stale contents never reach the vault");
+  const [first] = writes;
+  assert.equal(await adapter.read(first), "remote " + first[0]);
+  assert.deepEqual([...(await run.archive.snapshot()).keys()], [first]);
+});
+
+test("one deferred editor change does not hold back parallel files", async t => {
+  const {adapter, provider, sync} = await fixture(t);
+  const files = names("f", 5);
+  const run = await sync(Object.fromEntries(files.map(name => [name, "old"])));
+  for (const name of files) provider.file(provider.root, name, "new " + name);
+  const check = run.local.checkEdits.bind(run.local);
+  run.local.checkEdits = (path, data) => {
+    if (path === "f1.bin") throw new DeferredEdit();
+    return check(path, data);
+  };
+  assert.equal(await run.apply(await run.preview(), true), 1);
+  for (const name of files) assert.equal(await adapter.read(name), name === "f1.bin" ? "old" : "new " + name);
+});
+
+test("a crash at any point of a parallel run can be resumed without losing a change", async t => {
+  const expected = {"up0.bin": "local 0", "up1.bin": "local 1", "down0.bin": "remote 0", "down1.md": "remote 1",
+    "new-up.bin": "created here", "new-down.md": "created there"};
+  let crashes = 0;
+  for (let point = 1, finished = false; !finished; point += 4) {
+    await t.test("crash at change " + point, async t => {
+      const {adapter, provider, start, sync} = await fixture(t);
+      const run = await sync({"up0.bin": "old", "up1.bin": "old", "down0.bin": "old", "down1.md": "old",
+        "gone-here.bin": "old", "gone-there.bin": "old"});
+      for (const name of ["up0.bin", "up1.bin", "new-up.bin"]) await adapter.write(name, expected[name]);
+      for (const name of ["down0.bin", "down1.md", "new-down.md"]) provider.file(provider.root, name, expected[name]);
+      await adapter.remove("gone-here.bin");
+      provider.entries.delete(provider.child(provider.root, "gone-there.bin").metadata.fileid);
+      const plan = await run.preview();
+
+      // After the chosen change, no write reaches the disk or pCloud.
+      const original = {...adapter};
+      let changes = 0;
+      const count = () => { if (++changes > point) throw new Error("crashed"); };
+      for (const key of ["write", "writeBinary", "rename", "remove", "mkdir", "rmdir"]) {
+        adapter[key] = async (...args) => { count(); return original[key](...args); };
+      }
+      provider.beforeRequest = async url => {
+        if (["/uploadfile", "/renamefile", "/deletefile"].includes(url.pathname)) count();
+      };
+      await run.apply(plan, true).then(() => { finished = true; }, () => { crashes++; });
+      Object.assign(adapter, original);
+      provider.beforeRequest = async () => {};
+
+      const restarted = start();
+      await restarted.apply(await restarted.preview(), true);
+      const remaining = await restarted.preview();
+      assert.deepEqual(remaining.steps.map(step => [step.path, step.action]),
+        Object.keys(expected).sort().map(name => [name, "skip"]));
+      for (const [name, content] of Object.entries(expected)) {
+        assert.equal(await adapter.read(name), content);
+        assert.equal(provider.content(name), content);
+      }
+    });
+  }
+  assert.ok(crashes > 10);
 });

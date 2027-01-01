@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Reuse the contents of the file being applied. Files that exceed the shared download buffer are downloaded once in preview and once during apply, instead of up to four times.
+- Apply up to three files in parallel. Local replacements, backups and sync state are still written one at a time, and selected conflicts still wait for independent changes.
+- Download up to six files in parallel during preview. Reduce this after throttling or server errors and retry the affected files.
+- Scan up to 16 local files at once on desktop, with a limit on the total size held in memory.
+- Measure recovery storage once per sync instead of before every backup.
+
 ## 0.1.1 Beta
 
 - Android now defers pCloud paths with a file or folder name longer than 255 UTF-8 bytes. Other downloads can proceed. Review and **History and recovery** show the reason. Shorten the name at the source and sync again to finish setup.

@@ -109,9 +109,44 @@ test("backup capacity stops new writes and keeps prior backups", async t => {
         ? {type:"file", size:1024*1024*1024, mtime:0}
         : stat(p);
     assert.deepEqual(await archive.usage(), {bytes: 1024*1024*1024, limit: 1024*1024*1024});
+    // Each apply starts with housekeeping, which measures again.
+    await archive.prune(30);
     await assert.rejects(archive.backup("another.md", new Uint8Array([2]), "overwrite"), /storage limit/);
     assert.equal(await archive.available(id), true);
     assert.equal((await archive.history()).length, 1);
+});
+
+test("backup usage is measured once per apply and again after pruning or a failed backup", async t => {
+    const {archive, adapter} = await fixture(t);
+    for (let i = 0; i < 5; i++) await archive.backup("note.md", new Uint8Array([i]), "overwrite");
+    const stat = adapter.stat;
+    let stats = 0;
+    let size;
+    adapter.stat = async p => {
+        if (p.endsWith("/data")) stats++;
+        const result = await stat(p);
+        return result && size !== undefined ? {...result, size} : result;
+    };
+    await archive.prune(30);
+    for (let i = 0; i < 3; i++) await archive.backup("note.md", new Uint8Array([i]), "overwrite");
+    assert.equal(stats, 5, "only the first backup measures existing data");
+
+    // A partial backup still counts toward the limit.
+    const write = adapter.writeBinary;
+    adapter.writeBinary = async (p, data) => { await write(p, data.slice(0, 1)); throw new Error("disk full"); };
+    await assert.rejects(archive.backup("note.md", new Uint8Array([1, 2]), "overwrite"), /disk full/);
+    adapter.writeBinary = write;
+    stats = 0;
+    size = 1024 * 1024 * 1024 / 9;
+    await assert.rejects(archive.backup("note.md", new Uint8Array([1]), "overwrite"), /storage limit/);
+    assert.equal(stats, 9, "includes the abandoned staging directory");
+
+    // New backups accumulate without another measurement and cannot pass the limit together.
+    size = (1024 * 1024 * 1024 - 2) / 9;
+    await archive.prune(30);
+    await archive.backup("note.md", new Uint8Array([1]), "overwrite");
+    await archive.backup("note.md", new Uint8Array([2]), "overwrite");
+    await assert.rejects(archive.backup("note.md", new Uint8Array([3]), "overwrite"), /storage limit/);
 });
 
 test("backup usage counts capacity-consuming staged data, isolates scopes, and creates nothing", async t => {
