@@ -42,6 +42,9 @@ export class Archive {
     entries?: Snapshot;
   }>();
 
+  // Stored backup bytes. Pruning at the start of each apply discards the total.
+  private stored?: number;
+
   constructor(private app: App, readonly scope: string) {}
 
   private get adapter() { return this.app.vault.adapter; }
@@ -216,7 +219,11 @@ export class Archive {
     validatePath(path);
     if (excluded(path)) throw new SafeError("Excluded path cannot be backed up.");
     const dir = await this.directory();
-    if (await this.backupBytes(dir) + data.byteLength > LIMIT) throw new SafeError("The recovery storage limit (1 GiB) would be exceeded. Retain or export existing backups before retrying.");
+    this.stored ??= await this.backupBytes(dir);
+    if (this.stored + data.byteLength > LIMIT) throw new SafeError("The recovery storage limit (1 GiB) would be exceeded. Retain or export existing backups before retrying.");
+    const total = this.stored + data.byteLength;
+    // An interrupted backup can leave any part of its data. Count again after a failure.
+    this.stored = undefined;
     const id = identifier();
     const staged = `${dir}/pending-${id}`;
     await this.adapter.mkdir(staged);
@@ -228,6 +235,7 @@ export class Archive {
     if (read.hash !== expected.hash || read.size !== expected.size) throw new SafeError("Backup integrity verification failed.");
     await this.adapter.rename(staged, `${dir}/${id}`);
     await this.verifiedData(dir, await this.backupMetadata(dir, id));
+    this.stored = total;
     return id;
   }
 
@@ -292,6 +300,7 @@ export class Archive {
 
   async prune(days: number): Promise<void> {
     if (!Number.isFinite(days) || days < 1) throw new SafeError("Invalid backup retention period.");
+    this.stored = undefined;
     const cutoff = Date.now() - days * DAY;
     const dir = await this.directory();
     const listing = await this.adapter.list(dir);
