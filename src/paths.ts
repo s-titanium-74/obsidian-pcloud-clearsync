@@ -19,10 +19,14 @@ export function same(a?: Version, b?: Version): boolean {
     return a?.hash === b?.hash && a?.size === b?.size;
 }
 
+export async function digest(algorithm: "SHA-1" | "SHA-256", data: Uint8Array): Promise<string> {
+    const result = await crypto.subtle.digest(algorithm, data.slice().buffer);
+    return Array.from(new Uint8Array(result), byte => byte.toString(16).padStart(2, "0")).join("");
+}
+
 export async function version(data: Uint8Array, mtime: number | null): Promise<Version> {
-    const digest = await crypto.subtle.digest("SHA-256", data.slice().buffer);
     return {
-        hash: Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join(""),
+        hash: await digest("SHA-256", data),
         size: data.byteLength,
         mtime: typeof mtime === "number" && Number.isFinite(mtime) && mtime > 0 ? mtime : null
     };

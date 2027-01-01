@@ -8,7 +8,7 @@ export class RequestFailure extends SafeError {}
 
 const hosts: Record<Region, string> = { US: "api.pcloud.com", EU: "eapi.pcloud.com" };
 type Endpoint = "oauth2_token" | "userinfo" | "listfolder" | "stat" |
-  "getfilelink" | "createfolder" | "uploadfile" | "renamefile" | "deletefile";
+  "getfilelink" | "checksumfile" | "createfolder" | "uploadfile" | "renamefile" | "deletefile";
 type NativeResponse = Pick<RequestUrlResponse, "status" | "json" | "arrayBuffer">;
 export type NativeDownload = (request: RequestUrlParam) => Promise<NativeResponse>;
 
@@ -45,7 +45,8 @@ export async function post<T>(region: Region, endpoint: Endpoint,
   return request("https://" + hosts[region] + "/" + endpoint,
     { method: "POST", body: fields instanceof FormData ? fields : new URLSearchParams(fields) },
     signal, async (response) => {
-      const metadata = endpoint === "listfolder" || endpoint === "stat" || endpoint === "uploadfile" || endpoint === "renamefile";
+      const metadata = endpoint === "listfolder" || endpoint === "stat" || endpoint === "uploadfile" ||
+        endpoint === "renamefile" || endpoint === "checksumfile";
       const body = metadata ? await response.text() : undefined;
       let payload: unknown;
       try {

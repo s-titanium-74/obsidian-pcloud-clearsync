@@ -216,7 +216,10 @@ class FakeCloud {
           counters.remoteMutations++;
           const part = fields.get("file");
           counters.uploadBytes += part.size;
-          return response({ metadata: [this.file(folder, part.name, Buffer.from(await part.arrayBuffer()), changedTimestamp)] });
+          const data = Buffer.from(await part.arrayBuffer());
+          // Real pCloud uploads return SHA-1 in both regions.
+          return response({ metadata: [this.file(folder, part.name, data, changedTimestamp)],
+            checksums: [{ sha1: createHash("sha1").update(data).digest("hex") }] });
         }
         case "/renamefile": {
           counters.remoteMutations++;

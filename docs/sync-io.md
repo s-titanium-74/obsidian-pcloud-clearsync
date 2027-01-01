@@ -76,7 +76,7 @@ The seven changes retained 27 file writes, including seven state commits and sev
 
 Three consecutive read-only previews on the same two-file Windows vault took 1,697, 496 and 476 ms before and 532, 507 and 493 ms after. Each build started in a fresh Obsidian process with automatic triggers disabled. The repeat previews were similar. A single first preview per build cannot establish a speedup on the real network. These timings exclude application startup. No remote edits were applied.
 
-A read-only `checksumfile` call with the US app-folder grant succeeded but returned no SHA-256. The [provider documentation](https://docs.pcloud.com/methods/file/checksumfile.html) lists SHA-256 for Europe only. ClearSync retains SHA-256 verification from file bytes on both regions. The changes require no new permissions or account-wide event stream.
+A read-only `checksumfile` call with the US app-folder grant succeeded but returned no SHA-256. The [provider documentation](https://docs.pcloud.com/methods/file/checksumfile.html) lists SHA-256 for Europe only. At the time of these measurements ClearSync used SHA-256 from file bytes on both regions. It now [compares upload checksums](cloud.md), using SHA-1 in the US. The changes require no new permissions or account-wide event stream.
 
 ## Reproduce
 
