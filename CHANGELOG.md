@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Reuse the contents of the file being applied. Files that exceed the shared download buffer are downloaded once in preview and once during apply, instead of up to four times.
+
 ## 0.1.1 Beta
 
 - Android now defers pCloud paths with a file or folder name longer than 255 UTF-8 bytes. Other downloads can proceed. Review and **History and recovery** show the reason. Shorten the name at the source and sync again to finish setup.

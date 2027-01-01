@@ -304,6 +304,8 @@ export class Engine {
                 } catch (error) {
                     if (!(error instanceof DeferredEdit)) throw error;
                     deferred++;
+                } finally {
+                    this.remote.release?.(step.path);
                 }
                 done++;
             }

@@ -84,6 +84,8 @@ export class Cloud implements Store {
   private readonly scanned = new Map<string, Entry>();
   private readonly recent = new Map<string, { key: string; data: Uint8Array }>();
   private recentBytes = 0;
+  // The file being applied is already in memory, whatever its size.
+  private active?: { path: string; key: string; data: Uint8Array };
 
   beginApply(): void {
     this.applying = true;
@@ -94,9 +96,18 @@ export class Cloud implements Store {
     this.scanned.clear();
     this.recent.clear();
     this.recentBytes = 0;
+    this.active = undefined;
   }
 
-  // Only retain small, verified downloads until this engine completes apply.
+  release(path: string): void {
+    if (this.active?.path === path) this.active = undefined;
+    const saved = this.recent.get(path);
+    if (!saved) return;
+    this.recent.delete(path);
+    this.recentBytes -= saved.data.byteLength;
+  }
+
+  // Only retain small, verified scan downloads until apply finishes their file.
   private remember(path: string, key: string | null, data: Uint8Array): void {
     if (!key || this.recent.size >= 256 || this.recent.has(path) ||
         this.recentBytes + data.byteLength > 8 * 1024 * 1024) return;
@@ -396,8 +407,11 @@ export class Cloud implements Store {
     const key = cacheKey(entry);
     const saved = this.recent.get(path);
     if (saved && saved.key === key) return saved.data.slice();
+    if (this.active?.path === path && this.active.key === key) return this.active.data;
+    this.active = undefined;
     const data = await this.download(entry, signal);
-    this.remember(path, key, data);
+    // Share this buffer instead of copying a large file. The engine hashes every read.
+    if (key !== null) this.active = { path, key, data };
     return data;
   }
 

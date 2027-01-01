@@ -422,3 +422,94 @@ test("apply reuses a copy of verified bytes and rejects a changed deletion targe
   assert.equal(text(await cloud.read(name, signal)), "new");
   assert.equal(downloads(), 3);
 });
+
+async function downloadFixture(t) {
+  const root = await fs.mkdtemp(join(tmpdir(), "clearsync-download-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const app = vaultApp(Object.assign(new FileSystemAdapter(), vaultAdapter(root)));
+  await app.vault.adapter.mkdir(".obsidian");
+  const provider = new FakePcloud();
+  const folder = provider.folder(-1, "selected");
+  let links = 0;
+  t.mock.method(global, "fetch", (href, options) => {
+    if (new URL(href).pathname === "/getfilelink") links++;
+    return provider.fetch(href, options);
+  });
+  const cloud = new Cloud({ region: "EU", account: "1", token: "mock-token" }, { id: folder, path: "/selected" });
+  const archive = new Archive(app, "fixture:EU-1-" + folder);
+  const engine = new Engine(new Local(app), cloud, archive);
+  return {
+    adapter: app.vault.adapter, provider, folder, cloud, archive,
+    async apply(abort = signal) {
+      links = 0;
+      await engine.apply(await engine.preview(false, signal), true, 30, abort, () => {});
+      return links;
+    },
+    links: () => links,
+    assertReleased() {
+      assert.equal(cloud.active, undefined);
+      assert.equal(cloud.recent.size, 0);
+      assert.equal(cloud.recentBytes, 0);
+    },
+  };
+}
+
+const large = fill => new Uint8Array(9 * 1024 * 1024).fill(fill);
+
+test("a file above the shared buffer limit is downloaded once in preview and once during apply", async t => {
+  const f = await downloadFixture(t);
+  for (const fill of [1, 2]) {
+    f.provider.file(f.folder, "large.bin", large(fill));
+    assert.equal(await f.apply(), 2, fill === 1 ? "new file" : "replacement");
+    assert.deepEqual(new Uint8Array(await f.adapter.readBinary("large.bin")), large(fill));
+    f.assertReleased();
+  }
+  // Without a usable version, neither check may trust the retained contents.
+  delete f.provider.file(f.folder, "large.bin", large(3)).hash;
+  assert.ok(await f.apply() > 2);
+  f.assertReleased();
+});
+
+test("more than 256 new files are each downloaded at most twice and buffers are released per file", async t => {
+  const f = await downloadFixture(t);
+  const count = 260;
+  for (let i = 0; i < count; i++) f.provider.file(f.folder, `note-${i}.bin`, "note " + i);
+  const sizes = [];
+  const release = f.cloud.release.bind(f.cloud);
+  f.cloud.release = path => {
+    release(path);
+    assert.equal(f.cloud.active, undefined);
+    assert.equal(f.cloud.recent.has(path), false);
+    sizes.push(f.cloud.recent.size);
+  };
+  // The first 256 fit the shared limit. The other four need one more download.
+  assert.equal(await f.apply(), count + 4);
+  assert.equal(sizes.length, count);
+  assert.equal(sizes.at(-1), 0);
+  assert.equal(await f.adapter.read("note-259.bin"), "note 259");
+  f.assertReleased();
+});
+
+for (const fault of ["remote edit", "cancellation"]) {
+  test(`${fault} between checks of a large download preserves the local file and releases buffers`, async t => {
+    const f = await downloadFixture(t);
+    f.provider.file(f.folder, "large.bin", large(1));
+    await f.apply();
+    const baseline = await f.archive.snapshot();
+    f.provider.file(f.folder, "large.bin", large(2));
+    const controller = new AbortController();
+    const backup = f.archive.backup.bind(f.archive);
+    f.archive.backup = async (...args) => {
+      const id = await backup(...args);
+      assert.ok(f.cloud.active, "contents are retained between checks");
+      if (fault === "cancellation") controller.abort();
+      else f.provider.file(f.folder, "large.bin", large(4));
+      return id;
+    };
+    await assert.rejects(f.apply(controller.signal), fault === "cancellation" ? /cancelled/ : /changed after planning/);
+    assert.equal(f.links(), fault === "cancellation" ? 2 : 3);
+    assert.deepEqual(new Uint8Array(await f.adapter.readBinary("large.bin")), large(1));
+    assert.deepEqual(await f.archive.snapshot(), baseline);
+    f.assertReleased();
+  });
+}
