@@ -11,7 +11,7 @@ import { safeMessage, SafeError } from "./errors";
 import type { Root, Session, Step, SyncOptions, Triggers } from "./types";
 import { prepare, reviewOutcome, type SyncOutcome } from "./policy";
 import { SyncStatus } from "./status";
-import { clearScans, loadScans, saveScans, type ScanMaps } from "./scan-cache";
+import { clearScans, loadScans, ScanSaver, type ScanMaps } from "./scan-cache";
 import { SyncDebug, type DebugOptions } from "./debug";
 import { ReviewAlerts } from "./alerts";
 import { schedule, type Trigger } from "./triggers";
@@ -79,6 +79,9 @@ function summarize(steps: readonly Step[]) {
     deletions && `Delete ${deletions}`, conflicts && `Conflicts ${conflicts}`, deferred && `Deferred ${deferred}`].filter(Boolean).join(" · ");
   return { text, conflicts };
 }
+
+// An automatic run with more uncached files than this saves its scan cache right away.
+const deferredDownloads = 16;
 
 export default class ClearSyncPlugin extends Plugin {
   prefs = preferences(null);
@@ -426,8 +429,11 @@ export default class ClearSyncPlugin extends Plugin {
       const first = !this.prefs.setupComplete[scope];
       const options = first || reviewOnly ? { ...this.prefs, mode: "manual" as const } : this.prefs;
       let summary = summarize([]);
+      const saver = new ScanSaver(this.app, maps, () => this.scans === maps);
       const engine = new Engine(local, cloud, archive, options, async (scanSignal, steps) => {
-        await saveScans(this.app, maps, scanSignal);
+        // Keep many new downloads even if the app closes while applying changes.
+        const downloaded = steps.filter(step => step.remote).length - cloud.cacheHits;
+        await saver.save(scanSignal, downloaded > deferredDownloads);
         if (scanSignal.aborted || signal.aborted) return;
         summary = summarize(steps);
         if (this.prefs.debug) {
@@ -436,7 +442,7 @@ export default class ClearSyncPlugin extends Plugin {
           this.debug.record(`Cache hits · device ${local.cacheHits}/${localCount} · pCloud ${cloud.cacheHits}/${remoteCount}`);
           this.debug.record("Plan · " + (summary.text || "No changes"));
         }
-      }, applySignal => saveScans(this.app, maps, applySignal));
+      }, applySignal => saver.save(applySignal));
       const tracker = this.tracker;
       const generation = tracker.begin(scope);
       let outcome: SyncOutcome = "cancelled";
@@ -469,10 +475,10 @@ export default class ClearSyncPlugin extends Plugin {
       };
       try {
         if (scheduled) {
-          const review = await prepare(engine, options, signal, () => {});
+          const review = await prepare(engine, options, signal, () => {}, saver);
           report(review.status, reviewOutcome(review));
         } else {
-          await showSync(this.app, root, engine, options, signal, report, first);
+          await showSync(this.app, root, engine, options, signal, report, first, saver);
         }
       } catch (error) {
         report(signal.aborted ? "Sync cancelled." : safeMessage(error), signal.aborted ? "cancelled" : "failed");

@@ -247,3 +247,35 @@ export async function saveScans(app: App, maps: ScanMaps, signal?: AbortSignal):
     if (current()) clearScans(app);
   }
 }
+
+// An automatic run scans up to three times. Saving once at the end avoids
+// serializing and compressing a large cache for every scan.
+export class ScanSaver {
+  private holding = false;
+  private held?: ScanMaps;
+
+  // active() turns false when the cache is cleared, its scope changes or the plugin unloads.
+  constructor(private readonly app: App, private readonly maps: ScanMaps, private readonly active: () => boolean) {}
+
+  hold(): void {
+    this.holding = true;
+  }
+
+  async save(signal: AbortSignal, urgent = false): Promise<void> {
+    if (this.holding && !urgent) {
+      // A later failed scan clears the live maps. Entries are never modified in place.
+      const { scope, local, remote } = this.maps;
+      this.held = { scope, local: new Map(local), remote: new Map(remote) };
+      return;
+    }
+    this.held = undefined;
+    if (this.active()) await saveScans(this.app, this.maps, signal);
+  }
+
+  async flush(signal: AbortSignal): Promise<void> {
+    const held = this.held;
+    this.held = undefined;
+    this.holding = false;
+    if (held && this.active()) await saveScans(this.app, held, signal);
+  }
+}

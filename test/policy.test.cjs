@@ -208,3 +208,53 @@ test("a reviewed batch with one 261-byte name still downloads the other 226 file
   assert.equal(local.files.has(path), false);
   assert.deepEqual(archive.history.filter(entry => entry.outcome === "deferred").map(entry => entry.path), [path]);
 });
+
+test("automatic runs save scan results once, after whichever stage ends the run", async () => {
+  function tracked() {
+    const base = setup();
+    const log = [];
+    let holding = false, held = false;
+    const save = async () => { if (holding) held = true; else log.push("saved"); };
+    const scans = {
+      hold() { holding = true; },
+      async flush() { if (held) log.push("saved once"); holding = held = false; },
+    };
+    const engine = new Engine(base.local, base.remote, base.archive, undefined, save, save);
+    const run = (options, life = signal) => prepare(engine, {...defaults, ...options}, life, noProgress, scans);
+    return {...base, log, engine, run};
+  }
+  const only = ["saved once"];
+
+  const upload = tracked();
+  upload.local.put("a.md", "new");
+  await upload.run();
+  assert.deepEqual(upload.log.splice(0), only, "preview, recheck and remote change");
+  await upload.run();
+  assert.deepEqual(upload.log.splice(0), only, "no changes");
+  upload.remote.put("b.md", "new");
+  await upload.run();
+  assert.deepEqual(upload.log.splice(0), only, "download only");
+  upload.local.put("c.md", "one");
+  upload.remote.put("c.md", "two");
+  upload.local.put("d.md", "independent");
+  assert.equal((await upload.run()).plan.steps.filter(step => step.action !== "skip").length, 1);
+  assert.deepEqual(upload.log.splice(0), only, "pending conflict");
+
+  // Manual review keeps saving after each scan, as it can wait for the user.
+  await upload.run({mode: "manual"});
+  assert.deepEqual(upload.log.splice(0), ["saved"]);
+
+  const large = tracked();
+  for (let i = 0; i < 20; i++) large.local.put(i + ".md", "new");
+  const review = await large.run();
+  assert.ok(review.plan.large);
+  assert.deepEqual(large.log.splice(0), only, "saved before the review opens");
+  await large.engine.apply(review.plan, true, 30, signal, noProgress);
+  assert.deepEqual(large.log, ["saved", "saved"], "a confirmed apply saves normally");
+
+  const failing = tracked();
+  failing.local.put("a.md", "new");
+  failing.remote.write = async () => { throw new Error("offline"); };
+  await assert.rejects(failing.run(), /offline/);
+  assert.deepEqual(failing.log, only, "partial failure");
+});

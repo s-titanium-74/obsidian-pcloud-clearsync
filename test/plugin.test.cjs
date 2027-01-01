@@ -313,6 +313,13 @@ test("scan caches are reused only within the active account, region and folder",
     assert.equal(listings, before + 1);
     return plugin.scans;
   }
+  // Automatic runs save at the end, including when nothing changed.
+  plugin.prefs.mode = "semi";
+  plugin.prefs.setupComplete = new Proxy({}, {get: () => true});
+  await scan("3", "EU", 1);
+  assert.ok(storage.has(slot));
+  await plugin.commands["clear-scan-cache"]();
+  plugin.prefs.mode = "manual";
   const first = await scan("1", "EU", 1);
   assert.equal(await scan("1", "EU", 1), first);
   assert.ok(storage.has(slot));

@@ -3,6 +3,7 @@ import type { Archive } from "./archive";
 import { requiresConfirmation, selectedAction, type Engine } from "./engine";
 import { deferredMessage, prepare, reviewOutcome, type SyncOutcome } from "./policy";
 import { safeMessage } from "./errors";
+import type { ScanSaver } from "./scan-cache";
 import type { Action, Choice, Plan, Progress, Root, SyncOptions, Version } from "./types";
 
 class OperationModal extends Modal {
@@ -288,7 +289,8 @@ function renderReview(dialog: OperationModal, engine: Engine, plan: Plan, choice
 }
 
 export async function showSync(app: App, root: Root, engine: Engine, options: SyncOptions,
-  signal: AbortSignal, result: (status: string, outcome: SyncOutcome, reviewed?: boolean) => void, first = false): Promise<void> {
+  signal: AbortSignal, result: (status: string, outcome: SyncOutcome, reviewed?: boolean) => void, first = false,
+  scans?: ScanSaver): Promise<void> {
   const modal = new OperationModal(app, signal, dialog => {
     dialog.titleEl.setText("Sync");
     dialog.contentEl.createEl("p", { text: `pCloud folder: ${root.path}` });
@@ -301,7 +303,7 @@ export async function showSync(app: App, root: Root, engine: Engine, options: Sy
     dialog.run(async () => {
       const operationSignal = dialog.controller.signal;
       try {
-        const review = await prepare(engine, options, operationSignal, progress);
+        const review = await prepare(engine, options, operationSignal, progress, scans);
         if (!dialog.active) {
           result(review.plan ? review.status + " Review closed." : review.status, reviewOutcome(review));
           return;
