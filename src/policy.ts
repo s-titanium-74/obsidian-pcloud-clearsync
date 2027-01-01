@@ -1,4 +1,5 @@
 import type { Engine } from "./engine";
+import type { ScanSaver } from "./scan-cache";
 import type { Choice, Plan, Progress, Step, SyncOptions } from "./types";
 
 export type SyncOutcome = "pending" | "clean" | "failed" | "cancelled";
@@ -42,6 +43,17 @@ function choicesFor(plan: Plan, options: SyncOptions) {
 // Both foreground and scheduled runs enter through this gate. Only the
 // foreground review can confirm a large plan or resolve a deferred path.
 export async function prepare(engine: Engine, options: SyncOptions, signal: AbortSignal,
+  progress: (p: Progress) => void, scans?: Pick<ScanSaver, "hold" | "flush">): Promise<Review> {
+  if (options.mode !== "manual") scans?.hold();
+  try {
+    return await run(engine, options, signal, progress);
+  } finally {
+    // Also runs before a review opens and after a partial failure.
+    await scans?.flush(signal);
+  }
+}
+
+async function run(engine: Engine, options: SyncOptions, signal: AbortSignal,
   progress: (p: Progress) => void): Promise<Review> {
   const plan = await engine.preview(options.preferLocal, signal);
   const choices = choicesFor(plan, options);

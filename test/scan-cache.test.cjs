@@ -2,7 +2,7 @@ const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { createHash } = require("node:crypto");
 const load = require("./load.cjs");
-const { loadScans, saveScans, clearScans } = load("scan-cache");
+const { loadScans, saveScans, clearScans, ScanSaver } = load("scan-cache");
 
 const slot = "pcloud-clearsync-scans";
 const scope = "public-app:EU-42-7";
@@ -163,6 +163,54 @@ test("cancelled saves and concurrent clearing cannot resurrect a cleared cache",
   const newer = saveScans(instance, blank(scope));
   await Promise.all([old, newer]);
   assert.deepEqual(await loadScans(instance, scope), blank(scope));
+});
+
+test("held saves are written once with the last successful scan", async () => {
+  const data = storage();
+  const instance = app(data);
+  const write = instance.saveLocalStorage;
+  let writes = 0, active = true;
+  instance.saveLocalStorage = (...args) => { writes++; write(...args); };
+  const signal = new AbortController().signal;
+  const live = maps();
+  const saver = new ScanSaver(instance, live, () => active);
+  saver.hold();
+  await saver.save(signal);
+  live.remote.set("notes/c.md", remoteEntry);
+  await saver.save(signal);
+  assert.equal(writes, 0);
+  const expected = { ...live, local: new Map(live.local), remote: new Map(live.remote) };
+  live.remote.clear(); // A failed pCloud scan discards the live map.
+  await saver.flush(signal);
+  assert.equal(writes, 1);
+  assert.deepEqual(await loadScans(app(data), scope), expected);
+  await saver.flush(signal);
+  assert.equal(writes, 1, "nothing is left to write");
+
+  // After the flush, a manual apply saves normally again.
+  await saver.save(signal);
+  assert.equal(writes, 2);
+  // Urgent saves replace anything still held.
+  saver.hold();
+  live.local.clear();
+  await saver.save(signal);
+  live.remote.set("notes/b.md", remoteEntry);
+  await saver.save(signal, true);
+  assert.equal(writes, 3);
+  await saver.flush(signal);
+  assert.equal(writes, 3);
+
+  for (const reason of ["inactive", "cancelled"]) {
+    const controller = new AbortController();
+    saver.hold();
+    live.remote.clear();
+    await saver.save(signal);
+    if (reason === "inactive") active = false;
+    else controller.abort();
+    await saver.flush(controller.signal);
+    assert.equal(writes, 3, reason);
+    active = true;
+  }
 });
 
 test("compressed cache rejects malformed pairs, excessive expansion and invalid paths", async () => {
