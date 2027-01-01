@@ -2,11 +2,13 @@
 
 Sync Obsidian notes and attachments between your vault and a dedicated pCloud folder. Review every change or let independent changes sync while you decide how to handle conflicts. Compare text changes, choose which version to keep and restore earlier versions from local backups.
 
-> **Available in the Obsidian Community plugins directory.** Version 0.1.1 is a beta. Use a disposable vault and keep independent backups. Basic sync has been tested on Windows and Android. Sync is disabled on iOS. See [device results and outstanding checks](docs/verification.md#production-client-smoke-tests) before testing.
+> **Available in the Obsidian Community plugins directory.** Version 0.1.2 is a beta. Use a disposable vault and keep independent backups. Basic sync has been tested on Windows and Android. Sync is disabled on iOS. See [device results and outstanding checks](docs/verification.md#production-client-smoke-tests) before testing.
 
 **Requirements** · Obsidian 1.11.5 or later and a pCloud account. The interface is in English.
 
-On Android, [0.1.1](CHANGELOG.md) keeps syncing other files when a file or folder name exceeds 255 UTF-8 bytes. Check **History and recovery** for the affected path, shorten the name at the source and sync again.
+Version [0.1.2](CHANGELOG.md) speeds up previews and transfers and checks uploads against pCloud checksums.
+
+On Android, ClearSync keeps syncing other files when a file or folder name exceeds 255 UTF-8 bytes. Check **History and recovery** for the affected path, shorten the name at the source and sync again.
 
 ## Personal use across devices
 
