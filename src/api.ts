@@ -5,6 +5,15 @@ import type { RequestUrlParam, RequestUrlResponse } from "obsidian";
 import { SafeError } from "./errors";
 export { SafeError as ApiError };
 export class RequestFailure extends SafeError {}
+// Throttling, a server-side error or a broken connection. Retrying may succeed.
+// Timeouts and login throttling (result 4000) are excluded: retrying them costs more.
+export class TransientFailure extends RequestFailure {}
+
+export function httpFailure(message: string, status: number, code?: unknown): RequestFailure {
+  const transient = status === 429 || (status >= 500 && status < 600) ||
+    (typeof code === "number" && code >= 5000 && code < 6000);
+  return transient ? new TransientFailure(message) : new RequestFailure(message);
+}
 
 const hosts: Record<Region, string> = { US: "api.pcloud.com", EU: "eapi.pcloud.com" };
 type Endpoint = "oauth2_token" | "userinfo" | "listfolder" | "stat" |
@@ -32,7 +41,7 @@ export async function request<T>(url: string, init: RequestInit, signal: AbortSi
   } catch (error) {
     if (controller.signal.aborted) throw new RequestFailure("Request cancelled or timed out.");
     if (error instanceof SafeError) throw error;
-    throw new RequestFailure("pCloud transport or response failed. Check connectivity and retry.");
+    throw new TransientFailure("pCloud transport or response failed. Check connectivity and retry.");
   } finally {
     window.clearTimeout(timer);
     signal.removeEventListener("abort", cancel);
@@ -52,7 +61,7 @@ export async function post<T>(region: Region, endpoint: Endpoint,
         payload = body !== undefined ? parseMetadata(body) : await response.json();
       } catch (error) {
         if (error instanceof SafeError || !metadata) throw error;
-        if (!response.ok) throw new RequestFailure("pCloud metadata request failed (HTTP " + response.status + ").");
+        if (!response.ok) throw httpFailure("pCloud metadata request failed (HTTP " + response.status + ").", response.status);
         throw new SafeError("Invalid pCloud metadata response.");
       }
       const code = isRecord(payload) ? payload.result : undefined;
@@ -61,7 +70,7 @@ export async function post<T>(region: Region, endpoint: Endpoint,
           throw new SafeError("Invalid pCloud metadata response.");
         }
         const result = typeof code === "number" && Number.isSafeInteger(code) ? ", pCloud result " + code : "";
-        throw new RequestFailure(endpoint + " failed (HTTP " + response.status + result + ").");
+        throw httpFailure(endpoint + " failed (HTTP " + response.status + result + ").", response.status, code);
       }
       return payload as T;
     }, timeout);
@@ -112,7 +121,7 @@ async function nativeRequest<T>(native: NativeDownload, params: RequestUrlParam,
     return consume(response);
   } catch (error) {
     if (error instanceof SafeError) throw error;
-    throw new SafeError("pCloud download transport or response failed. Check connectivity and retry.");
+    throw new TransientFailure("pCloud download transport or response failed. Check connectivity and retry.");
   } finally {
     window.clearTimeout(timer);
     signal.removeEventListener("abort", cancel);
@@ -139,7 +148,7 @@ export async function postContentLink<T>(region: Region, native: NativeDownload,
     const code = isRecord(payload) ? payload.result : undefined;
     if (!successfulStatus(response.status) || code !== 0) {
       const result = typeof code === "number" && Number.isSafeInteger(code) ? ", pCloud result " + code : "";
-      throw new SafeError("getfilelink failed (" + describeStatus(response.status) + result + ").");
+      throw httpFailure("getfilelink failed (" + describeStatus(response.status) + result + ").", response.status, code);
     }
     return payload as T;
   }, timeout);
@@ -148,7 +157,7 @@ export async function postContentLink<T>(region: Region, native: NativeDownload,
 export async function getContent(url: string, native: NativeDownload, signal: AbortSignal): Promise<Uint8Array> {
   return nativeRequest(native, { url, method: "GET", throw: false }, signal, response => {
     if (!successfulStatus(response.status)) {
-      throw new SafeError("pCloud content download failed (" + describeStatus(response.status) + ").");
+      throw httpFailure("pCloud content download failed (" + describeStatus(response.status) + ").", response.status);
     }
     if (!(response.arrayBuffer instanceof ArrayBuffer)) throw new SafeError("Invalid pCloud download response.");
     return new Uint8Array(response.arrayBuffer);

@@ -1,5 +1,6 @@
 import { isList } from "./validation";
-import { getContent, post, postContentLink, request, ApiError, RequestFailure, type NativeDownload } from "./api";
+import { getContent, post, postContentLink, request, httpFailure, ApiError, RequestFailure, type NativeDownload } from "./api";
+import { pool } from "./pool";
 import { checkSignal, excluded, registerPath, same, validatePath, version } from "./paths";
 import type { Root, Session, Snapshot, Store, Version, ScanCache } from "./types";
 
@@ -75,7 +76,8 @@ function cacheKey(entry: Entry): string | null {
   return JSON.stringify([entry.fileid, entry.parentfolderid, entry.size, entry.modified, entry.hash]);
 }
 
-const parallelDownloads = 3;
+// Browsers allow six connections per host.
+const parallelDownloads = 6;
 const parallelBytes = 24 * 1024 * 1024;
 
 export class Cloud implements Store {
@@ -199,7 +201,7 @@ export class Cloud implements Store {
     const data = this.nativeDownload
       ? await getContent(url, this.nativeDownload, signal)
       : await request(url, { method: "GET" }, signal, async response => {
-        if (!response.ok) throw new ApiError("pCloud content download failed (HTTP " + response.status + ").");
+        if (!response.ok) throw httpFailure("pCloud content download failed (HTTP " + response.status + ").", response.status);
         return new Uint8Array(await response.arrayBuffer());
       });
     if (data.byteLength !== entry.size) throw new ApiError("Incomplete pCloud file download.");
@@ -276,48 +278,22 @@ export class Cloud implements Store {
       const misses = pending.reduce((n, file) => n + Number(this.cache.get(file.path)?.key !== file.key), 0);
       const verifyTree = recursive && misses >= 16 && misses * 2 >= pending.length &&
         pending.every(file => file.key !== null);
-      let batch: typeof pending = [];
-      let bytes = 0;
-      const flush = async () => {
-        checkSignal(signal);
-        const controller = new AbortController();
-        const cancel = () => controller.abort();
-        signal.addEventListener("abort", cancel, { once: true });
-        const tasks = batch.map(async ({ path, entry }) => {
-          const bytes = verifyTree ? await this.fetchBytes(entry, controller.signal)
-            : await this.download(entry, controller.signal);
-          const result = await version(bytes, mtime(entry));
-          checkSignal(controller.signal);
-          versions.set(path, result);
-          this.remember(path, cacheKey(entry), bytes);
-        });
-        try {
-          await Promise.all(tasks);
-        } catch (error) {
-          controller.abort();
-          await Promise.allSettled(tasks);
-          throw error;
-        } finally {
-          signal.removeEventListener("abort", cancel);
-        }
-        batch = [];
-        bytes = 0;
-      };
-      for (const file of pending) {
-        const cached = this.cache.get(file.path);
-        if (file.key !== null && cached?.key === file.key) {
+      const downloads: { path: string; entry: Entry; size: number }[] = [];
+      for (const { path, entry, key } of pending) {
+        const cached = this.cache.get(path);
+        if (key !== null && cached?.key === key) {
           this.cacheHits++;
-          versions.set(file.path, cached.version);
-          continue;
-        }
-        // Large files run alone. Digests and downloads hold complete buffers.
-        if (batch.length && (batch.length === parallelDownloads || bytes + file.entry.size! > parallelBytes)) {
-          await flush();
-        }
-        batch.push(file);
-        bytes += file.entry.size!;
+          versions.set(path, cached.version);
+        } else downloads.push({ path, entry, size: entry.size! });
       }
-      if (batch.length) await flush();
+      // Digests and downloads hold complete buffers, so large files run alone.
+      await pool(downloads, parallelDownloads, parallelBytes, signal, async ({ path, entry }, active) => {
+        const bytes = verifyTree ? await this.fetchBytes(entry, active) : await this.download(entry, active);
+        const result = await version(bytes, mtime(entry));
+        checkSignal(active);
+        versions.set(path, result);
+        this.remember(path, cacheKey(entry), bytes);
+      });
       checkSignal(signal);
       if (verifyTree) {
         const latest = await this.scanListing(signal);
