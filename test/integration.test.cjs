@@ -447,7 +447,7 @@ async function downloadFixture(t) {
     },
     links: () => links,
     assertReleased() {
-      assert.equal(cloud.active, undefined);
+      assert.equal(cloud.active.size, 0);
       assert.equal(cloud.recent.size, 0);
       assert.equal(cloud.recentBytes, 0);
     },
@@ -478,7 +478,8 @@ test("more than 256 new files are each downloaded at most twice and buffers are 
   const release = f.cloud.release.bind(f.cloud);
   f.cloud.release = path => {
     release(path);
-    assert.equal(f.cloud.active, undefined);
+    assert.ok(f.cloud.active.size <= 2, "only other files in progress stay in memory");
+    assert.equal(f.cloud.active.has(path), false);
     assert.equal(f.cloud.recent.has(path), false);
     sizes.push(f.cloud.recent.size);
   };
@@ -501,7 +502,7 @@ for (const fault of ["remote edit", "cancellation"]) {
     const backup = f.archive.backup.bind(f.archive);
     f.archive.backup = async (...args) => {
       const id = await backup(...args);
-      assert.ok(f.cloud.active, "contents are retained between checks");
+      assert.ok(f.cloud.active.has("large.bin"), "contents are retained between checks");
       if (fault === "cancellation") controller.abort();
       else f.provider.file(f.folder, "large.bin", large(4));
       return id;

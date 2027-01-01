@@ -1,9 +1,14 @@
 import type { Archive } from "./archive";
 import { DeferredEdit, SafeError } from "./errors";
+import { pool, serial } from "./pool";
 import { checkSignal, excluded, same, validateCombined, validatePath, version } from "./paths";
 import type { Action, Choice, Limits, Plan, Progress, Snapshot, Step, Store, Version } from "./types";
 
 const running = new Set<string>();
+const parallelSteps = 3;
+const parallelBytes = 24 * 1024 * 1024;
+// Repeat a source check that grew older than this while waiting to change a local file.
+const staleCheck = 250;
 const defaultLimits: Limits = { changeLimit: 20, deleteLimit: 5 };
 
 function safeLimits(limits: Limits): Limits {
@@ -95,6 +100,9 @@ interface Preview {
 export class Engine {
     private readonly previews = new WeakMap<Plan, Preview>();
     private readonly limits: Limits;
+    // Local replacement uses one recovery journal. Checkpoints and history share one archive.
+    private readonly localChange = serial();
+    private readonly archiving = serial();
 
     constructor(private readonly local: Store, private readonly remote: Store, private readonly archive: Archive,
         limits: Limits = defaultLimits, private readonly onScanned?: (signal: AbortSignal, steps: readonly Step[]) => Promise<void>,
@@ -217,32 +225,39 @@ export class Engine {
             const targetData = targetLocal ? localData : remoteData;
             const sourceData = targetLocal ? remoteData : localData;
             if (targetData && sourceData) target.preflightWrite?.(path, targetData, sourceData, signal);
-            if (targetData) backup = await this.archive.backup(path, targetData, reason);
-            // New downloads already read the source last, with no backup or other
-            // asynchronous operation between that check and the local write.
+            if (targetData) backup = await this.archiving(() => this.archive.backup(path, targetData, reason));
+            // New downloads already read the source last, with no backup in between.
             if (action !== "download" || targetData) await this.checked(source, path, sourceVersion, signal);
-            if (!targetLocal) this.local.checkEdits?.(path, localData);
-            let verification;
-            if (action === "upload" || action === "download") {
-                if (!sourceData || !sourceVersion) throw new SafeError("The planned source no longer exists.");
-                verification = await target.write(path, sourceData, targetVersion, signal);
-                result = sourceVersion;
-            } else {
+            const checkedAt = performance.now();
+            const change = async () => {
+                checkSignal(signal);
+                if (targetLocal && performance.now() - checkedAt > staleCheck) {
+                    await this.checked(source, path, sourceVersion, signal);
+                }
+                if (!targetLocal) this.local.checkEdits?.(path, localData);
+                if (action === "upload" || action === "download") {
+                    if (!sourceData || !sourceVersion) throw new SafeError("The planned source no longer exists.");
+                    result = sourceVersion;
+                    return target.write(path, sourceData, targetVersion, signal);
+                }
                 if (!targetVersion) throw new SafeError("The planned deletion target no longer exists.");
-                verification = await target.remove(path, targetVersion, signal);
-            }
+                return target.remove(path, targetVersion, signal);
+            };
+            const verification = targetLocal ? await this.localChange(change) : await change();
             if (verification !== "verified") await this.checked(target, path, result, signal);
             await this.checked(source, path, result, signal);
         } catch (failure) {
             const outcome = failure instanceof DeferredEdit ? "deferred" : "failed";
-            await this.archive.record({ path, time: Date.now(), reason, outcome, backup });
+            await this.archiving(() => this.archive.record({ path, time: Date.now(), reason, outcome, backup }));
             throw failure;
         }
-        if (result) baseline.set(path, result);
-        else baseline.delete(path);
         // Commit each reconciled file independently so interrupted runs can be retried.
-        await this.archive.save(baseline, path);
-        await this.archive.record({ path, time: Date.now(), reason, outcome: action, backup });
+        await this.archiving(async () => {
+            if (result) baseline.set(path, result);
+            else baseline.delete(path);
+            await this.archive.save(baseline, path);
+            await this.archive.record({ path, time: Date.now(), reason, outcome: action, backup });
+        });
     }
 
     async apply(plan: Plan, confirmLarge: boolean, retentionDays: number, signal: AbortSignal,
@@ -276,8 +291,6 @@ export class Engine {
             const steps = selectedSteps(fresh.plan, selection);
             const matches = steps.filter(step => step.action === "skip");
             const mutations = steps.filter(step => step.action !== "skip");
-            // Independent changes are completed before any selected conflicts.
-            mutations.sort((a, b) => Number(a.conflict) - Number(b.conflict));
             await this.archive.prune(retentionDays);
             for (const step of fresh.plan.steps) {
                 if (step.action !== "defer") continue;
@@ -294,11 +307,12 @@ export class Engine {
             let done = matches.length;
             let deferred = 0;
             let remoteChanged = false;
-            for (const step of mutations) {
+            const run = async ({ step }: { step: Step }) => {
                 checkSignal(signal);
                 progress({ done, total, path: step.path });
                 checkSignal(signal);
                 try {
+                    // Use the outer signal. Another file's failure lets this one finish and be recorded.
                     await this.execute(step, baseline, signal);
                     if (step.action === "upload" || step.action === "delete-remote") remoteChanged = true;
                 } catch (error) {
@@ -308,6 +322,13 @@ export class Engine {
                     this.remote.release?.(step.path);
                 }
                 done++;
+                progress({ done, total, path: step.path });
+            };
+            // Independent changes are completed before any selected conflicts.
+            for (const conflict of [false, true]) {
+                const batch = mutations.filter(step => step.conflict === conflict)
+                    .map(step => ({ step, size: (step.local?.size ?? 0) + (step.remote?.size ?? 0) }));
+                await pool(batch, parallelSteps, parallelBytes, signal, run, 0);
             }
             checkSignal(signal);
             if (remoteChanged) await this.onApplied?.(signal);

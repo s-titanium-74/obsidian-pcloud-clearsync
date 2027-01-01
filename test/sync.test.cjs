@@ -506,7 +506,9 @@ test("matching paths share one checkpoint and one history entry before separate 
     await remote.set("b.md", "download");
     await apply(engine, await engine.preview(false, signal));
     assert.equal(archive.saves, 4);
-    assert.deepEqual(archive.events.slice(1).map(e => e.outcome), ["skip", "upload", "download"]);
+    assert.equal(archive.events[1].outcome, "skip");
+    // Separate changes run in parallel and can finish in either order.
+    assert.deepEqual(archive.events.slice(2).map(e => e.outcome).sort(), ["download", "upload"]);
     assert.match(archive.events[1].reason, /2 paths/);
     assert.equal(archive.baseline.has("y.md"), false);
     assert.equal(archive.baseline.get("x.md").hash, (await version(bytes("same update"), null)).hash);

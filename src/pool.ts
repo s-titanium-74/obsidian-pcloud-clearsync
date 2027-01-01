@@ -17,6 +17,7 @@ function pause(ms: number, signal: AbortSignal): Promise<void> {
 // Start items in order as slots and memory become free. An item above the byte
 // limit runs alone. After a transient failure, halve the concurrency that item
 // started with, wait briefly and retry it. A failure while running alone is final.
+// A zero retryDelay makes every failure final. Use it where a retry could repeat a change.
 // The first final failure cancels the rest, and every started item settles first.
 export async function pool<T extends { size: number }>(items: readonly T[], slots: number, maxBytes: number,
   signal: AbortSignal, run: (item: T, signal: AbortSignal) => Promise<void>, retryDelay = 500): Promise<void> {
@@ -34,7 +35,7 @@ export async function pool<T extends { size: number }>(items: readonly T[], slot
     const started = limit;
     bytes += item.size;
     const task = run(item, controller.signal).catch((error: unknown) => {
-      if (controller.signal.aborted || !(error instanceof TransientFailure) || started === 1) {
+      if (controller.signal.aborted || !retryDelay || !(error instanceof TransientFailure) || started === 1) {
         failure ??= { error };
         cancel();
         return;
@@ -73,4 +74,14 @@ export async function pool<T extends { size: number }>(items: readonly T[], slot
   } finally {
     signal.removeEventListener("abort", cancel);
   }
+}
+
+// Run one task at a time, in call order. A failed task does not block the next one.
+export function serial(): <T>(task: () => Promise<T>) => Promise<T> {
+  let last: Promise<unknown> = Promise.resolve();
+  return <T>(task: () => Promise<T>): Promise<T> => {
+    const result = last.then(task);
+    last = result.catch(() => {});
+    return result;
+  };
 }

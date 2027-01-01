@@ -1,6 +1,6 @@
 import { isList } from "./validation";
 import { getContent, post, postContentLink, request, httpFailure, ApiError, RequestFailure, type NativeDownload } from "./api";
-import { pool } from "./pool";
+import { pool, serial } from "./pool";
 import { checkSignal, excluded, registerPath, same, validatePath, version } from "./paths";
 import type { Root, Session, Snapshot, Store, Version, ScanCache } from "./types";
 
@@ -86,8 +86,9 @@ export class Cloud implements Store {
   private readonly scanned = new Map<string, Entry>();
   private readonly recent = new Map<string, { key: string; data: Uint8Array }>();
   private recentBytes = 0;
-  // The file being applied is already in memory, whatever its size.
-  private active?: { path: string; key: string; data: Uint8Array };
+  // Files being applied are already in memory, whatever their size.
+  private readonly active = new Map<string, { key: string; data: Uint8Array }>();
+  private readonly creating = serial();
 
   beginApply(): void {
     this.applying = true;
@@ -98,11 +99,11 @@ export class Cloud implements Store {
     this.scanned.clear();
     this.recent.clear();
     this.recentBytes = 0;
-    this.active = undefined;
+    this.active.clear();
   }
 
   release(path: string): void {
-    if (this.active?.path === path) this.active = undefined;
+    this.active.delete(path);
     const saved = this.recent.get(path);
     if (!saved) return;
     this.recent.delete(path);
@@ -343,6 +344,20 @@ export class Cloud implements Store {
     return matches[0];
   }
 
+  // Parallel uploads can need the same new folder. Look again once it is this call's turn.
+  private createSubfolder(parent: number, name: string, signal: AbortSignal): Promise<Entry> {
+    return this.creating(async () => {
+      checkSignal(signal);
+      let entry = this.find(await this.list(parent, signal), name);
+      if (!entry) {
+        await this.call<Metadata>("createfolder", { folderid: String(parent), name }, signal);
+        entry = this.find(await this.list(parent, signal), name);
+      }
+      if (!entry) throw new ApiError("Could not establish pCloud subfolder.");
+      return entry;
+    });
+  }
+
   private async locate(path: string, signal: AbortSignal, create = false, staged?: Entry):
     Promise<{ parent: number; name: string; entry: Entry | undefined } | null> {
     validatePath(path);
@@ -356,9 +371,7 @@ export class Cloud implements Store {
       visited.add(parent);
       let entry = this.find(await this.list(parent, signal), segment);
       if (!entry && create) {
-        await this.call<Metadata>("createfolder", { folderid: String(parent), name: segment }, signal);
-        entry = this.find(await this.list(parent, signal), segment);
-        if (!entry) throw new ApiError("Could not establish pCloud subfolder.");
+        entry = await this.createSubfolder(parent, segment, signal);
       }
       if (!entry) return null;
       if (!entry.isfolder) throw new ApiError("pCloud file blocks a sync folder.");
@@ -383,11 +396,12 @@ export class Cloud implements Store {
     const key = cacheKey(entry);
     const saved = this.recent.get(path);
     if (saved && saved.key === key) return saved.data.slice();
-    if (this.active?.path === path && this.active.key === key) return this.active.data;
-    this.active = undefined;
+    const held = this.active.get(path);
+    if (held && held.key === key) return held.data;
+    this.active.delete(path);
     const data = await this.download(entry, signal);
     // Share this buffer instead of copying a large file. The engine hashes every read.
-    if (key !== null) this.active = { path, key, data };
+    if (key !== null) this.active.set(path, { key, data });
     return data;
   }
 
