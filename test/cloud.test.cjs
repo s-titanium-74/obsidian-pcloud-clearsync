@@ -700,6 +700,32 @@ test("folder creation uses only the current parent, rejects collisions and verif
   }
 });
 
+test("cancelling a scan keeps earlier verified hashes", async t => {
+  const entries = [1, 2].map(id => ({ name: id + ".md", fileid: id, parentfolderid: 7, isfolder: false,
+    modified: "Tue, 01 Dec 2026 12:00:00 +0000", hash: id, size: 1 }));
+  const cache = new Map();
+  const cloud = new Cloud(session, { id: 7, path: "/" }, undefined, undefined, cache);
+  let downloads = 0, controller;
+  t.mock.method(global, "fetch", async (href, { body }) => {
+    const url = new URL(href);
+    if (url.pathname === "/listfolder") return json({ metadata: { folderid: 7, isfolder: true, contents: entries } });
+    if (url.pathname === "/stat") return json({ metadata: entries.find(e => e.fileid === Number(body.get("fileid"))) });
+    if (url.pathname === "/getfilelink") return json({ hosts: ["c12.pcloud.com"], path: "/data" });
+    downloads++;
+    controller?.abort();
+    return new Response(Uint8Array.of(1));
+  });
+  await cloud.scan(signal());
+  const verified = new Map(cache);
+  entries[0].hash = 9;
+  controller = new AbortController();
+  await assert.rejects(cloud.scan(controller.signal), /cancelled/);
+  assert.deepEqual(cache, verified, "the interrupted download is not cached");
+  controller = undefined;
+  await cloud.scan(signal());
+  assert.equal(downloads, 4, "only the changed file is downloaded again");
+});
+
 test("dense scans revalidate the entire tree before caching any download", async t => {
   const entries = Array.from({length:16}, (_, i) => ({
     name: i + ".md", fileid:i + 1, parentfolderid:7, isfolder:false,

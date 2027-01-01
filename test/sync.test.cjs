@@ -485,6 +485,66 @@ test("local metadata uses the desktop runtime regardless of UI mode", async () =
     assert.equal(cache.size, 0);
 });
 
+test("both sides are scanned together after local recovery", async () => {
+    const { local, remote, engine } = setup();
+    await local.set("note.md", "text");
+    const events = [];
+    local.recover = async () => {
+        await new Promise(resolve => setTimeout(resolve, 5));
+        events.push("recovered");
+    };
+    let arrive;
+    const arrived = new Promise(resolve => { arrive = resolve; });
+    for (const [name, store] of [["local", local], ["remote", remote]]) {
+        const scan = store.scan.bind(store);
+        store.scan = async life => {
+            events.push(name);
+            if (events.length === 3) arrive();
+            await arrived; // Each scan waits for the other to start.
+            return scan(life);
+        };
+    }
+    const plan = await engine.preview(false, signal);
+    assert.deepEqual(events, ["recovered", "local", "remote"]);
+    assert.deepEqual(plan.steps.map(step => step.action), ["upload"]);
+});
+
+test("cancelling while the baseline loads starts no scan", async () => {
+    const { local, remote, archive, engine } = setup();
+    const controller = new AbortController();
+    const snapshot = archive.snapshot.bind(archive);
+    archive.snapshot = async () => { controller.abort(); return snapshot(); };
+    local.scan = remote.scan = async () => assert.fail("must not scan");
+    await assert.rejects(engine.preview(false, controller.signal), /Sync cancelled/);
+});
+
+for (const cause of ["local", "remote", "cancellation"]) {
+    test(`a scan stopped by ${cause} settles both sides and keeps the first error`, async () => {
+        const { local, remote, engine } = setup();
+        const controller = new AbortController();
+        const settled = [];
+        for (const [name, store] of [["local", local], ["remote", remote]]) {
+            store.scan = async life => {
+                if (name === cause) {
+                    settled.push(name);
+                    throw new Error("first failure");
+                }
+                while (!life.aborted) await new Promise(resolve => setTimeout(resolve, 1));
+                await new Promise(resolve => setTimeout(resolve, 10));
+                settled.push(name);
+                throw new Error("stopped late");
+            };
+        }
+        if (cause === "cancellation") setTimeout(() => controller.abort(), 5);
+        await assert.rejects(engine.preview(false, controller.signal),
+            cause === "cancellation" ? /Sync cancelled/ : /first failure/);
+        assert.equal(settled.length, 2, "no scan is left running");
+        // The scope is free again for another preview.
+        local.scan = remote.scan = async () => new Map();
+        assert.equal((await engine.preview(false, signal)).steps.length, 0);
+    });
+}
+
 test("matching paths share one checkpoint and one history entry before separate mutations", async () => {
     const { local, remote, archive, engine } = setup();
     for (const name of ["x.md", "y.md", "z.md"]) {

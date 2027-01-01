@@ -108,6 +108,31 @@ export class Engine {
         return excluded(path) || !!local.excludes?.(path);
     }
 
+    // If one scan fails, cancel the other and wait for it before reporting the first error.
+    private async scanBoth(signal: AbortSignal): Promise<Snapshot[]> {
+        checkSignal(signal);
+        const controller = new AbortController();
+        const cancel = () => controller.abort();
+        signal.addEventListener("abort", cancel, { once: true });
+        let failure: { error: unknown } | undefined;
+        try {
+            const snapshots = await Promise.all([this.local, this.remote].map(async store => {
+                try {
+                    return await store.scan(controller.signal);
+                } catch (error) {
+                    failure ??= { error };
+                    cancel();
+                    return new Map() as Snapshot;
+                }
+            }));
+            checkSignal(signal);
+            if (failure) throw failure.error;
+            return snapshots;
+        } finally {
+            signal.removeEventListener("abort", cancel);
+        }
+    }
+
     private async createPlan(preferLocal: boolean, signal: AbortSignal): Promise<Preview> {
         checkSignal(signal);
         // A missing local target can mean an interrupted replacement. Resolve
@@ -115,8 +140,7 @@ export class Engine {
         await this.local.recover?.(signal);
         checkSignal(signal);
         const baseline = await this.archive.snapshot();
-        const local = await this.local.scan(signal);
-        const remote = await this.remote.scan(signal);
+        const [local, remote] = await this.scanBoth(signal);
         validateCombined(local, remote);
         const paths = new Set([...baseline.keys(), ...local.keys(), ...remote.keys()]);
         const steps = Array.from(paths).sort().filter(path => !this.ignores(path))

@@ -340,7 +340,9 @@ export class Cloud implements Store {
       }
       return snapshot;
     } catch (error) {
-      this.cache.clear();
+      // Cancellation says nothing about earlier verified entries. Without them, a
+      // local scan error would make the next preview download every file again.
+      if (!signal.aborted) this.cache.clear();
       this.endApply();
       throw error;
     }
